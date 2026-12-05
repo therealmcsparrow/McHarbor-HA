@@ -28,6 +28,16 @@ def _dt(value: Any) -> datetime | None:
         return None
 
 
+def _int(value: Any) -> int:
+    """Parse an int defensively: anything unusable becomes 0."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _opt_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -252,7 +262,7 @@ class ApprovalHold:
         return cls(
             approval_id=str(d.get("approvalId", "")),
             category=str(d.get("category", "")),
-            required_approvers=int(d.get("requiredApprovers") or 0),
+            required_approvers=_int(d.get("requiredApprovers")),
             expires_at=_dt(d.get("expiresAt")),
         )
 

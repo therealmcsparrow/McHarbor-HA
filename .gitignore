@@ -1,6 +1,7 @@
 .venv/
-__pycache__/
-.pytest_cache/
 .ruff_cache/
 !/tests/
 !/tests/**
+# Keep last: the tests/** re-include above would otherwise un-ignore caches.
+__pycache__/
+.pytest_cache/

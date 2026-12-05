@@ -180,6 +180,12 @@ def test_approval_hold():
     assert h.expires_at is not None
 
 
+@pytest.mark.parametrize("bad", ["x", None, [], {}, True, float("inf"), ""])
+def test_approval_hold_bad_required_approvers_becomes_zero(bad):
+    h = ApprovalHold.from_api({"approvalId": "a", "requiredApprovers": bad})
+    assert h.required_approvers == 0
+
+
 def test_update_info():
     u = UpdateInfo.from_api(
         {"updateAvailable": True, "currentVersion": "1", "latestVersion": "2"}
