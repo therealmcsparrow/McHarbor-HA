@@ -193,3 +193,10 @@ def test_update_info():
     assert (u.update_available, u.current, u.remote) == (True, "1", "2")
     u = UpdateInfo.from_api({})
     assert u.update_available is False and u.current is None
+
+
+def test_update_info_reads_digest_fields_from_mcharbor():
+    u = UpdateInfo.from_api(
+        {"updateAvailable": True, "currentDigest": "sha256:a", "remoteDigest": "sha256:b"}
+    )
+    assert (u.update_available, u.current, u.remote) == (True, "sha256:a", "sha256:b")

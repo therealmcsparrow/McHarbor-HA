@@ -277,6 +277,6 @@ class UpdateInfo:
     def from_api(cls, d: dict) -> UpdateInfo:
         return cls(
             update_available=bool(d.get("updateAvailable", False)),
-            current=_opt_str(d.get("currentVersion")),
-            remote=_opt_str(d.get("latestVersion")),
+            current=_opt_str(d.get("currentDigest") or d.get("currentVersion")),
+            remote=_opt_str(d.get("remoteDigest") or d.get("latestVersion")),
         )

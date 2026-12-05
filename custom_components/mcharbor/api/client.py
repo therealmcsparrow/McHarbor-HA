@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json as jsonlib
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 import aiohttp
@@ -15,9 +15,29 @@ from .errors import (
     McHarborConnectionError,
     McHarborPermissionError,
 )
-from .models import ApprovalHold
+from .models import (
+    About,
+    AlertEvent,
+    Approval,
+    ApprovalHold,
+    Container,
+    ContainerStats,
+    Environment,
+    Health,
+    Permissions,
+    Stack,
+    UpdateInfo,
+    _opt_str,
+)
 
 REASON_APPROVAL_REQUIRED = "approval_required"
+
+ACTION_TIMEOUT = 60
+LONG_ACTION_TIMEOUT = 300
+PAGE_SIZE = 100
+MAX_PAGES = 50  # hard cap: 5000 rows, so a bad server cannot loop us forever
+CONTAINER_ACTIONS = frozenset({"start", "stop", "restart"})
+STACK_ACTIONS = frozenset({"up", "stop", "restart", "update"})
 
 
 def normalize_url(url: str) -> str:
@@ -96,6 +116,183 @@ class McHarborClient:
 
         body = self._decode(raw)
         return self._unwrap(status, body)
+
+    # ---- helpers -------------------------------------------------------
+
+    @staticmethod
+    def _dicts(data: Any) -> list[dict[str, Any]]:
+        """Keep only the object entries of a list payload (None or junk gives [])."""
+        if not isinstance(data, list):
+            return []
+        return [d for d in data if isinstance(d, dict)]
+
+    async def _paginated(
+        self, path: str, params: dict[str, Any], *, timeout: float = 15
+    ) -> list[dict[str, Any]]:
+        """Read every page of a McHarbor paginated list.
+
+        Stops on an empty page, after the last reported page, or at MAX_PAGES,
+        so a misbehaving server cannot make this loop forever.
+        """
+        items: list[dict[str, Any]] = []
+        for page_no in range(1, MAX_PAGES + 1):
+            data = await self._request(
+                "GET",
+                path,
+                params={**params, "page": page_no, "per_page": PAGE_SIZE},
+                timeout=timeout,
+            )
+            if not isinstance(data, dict):
+                break
+            rows = self._dicts(data.get("items"))
+            if not rows:
+                break
+            items.extend(rows)
+            total_pages = data.get("total_pages")
+            if (
+                isinstance(total_pages, int)
+                and not isinstance(total_pages, bool)
+                and page_no >= total_pages
+            ):
+                break
+        return items
+
+    # ---- instance ------------------------------------------------------
+
+    async def get_about(self) -> About:
+        return About.from_api(await self._request("GET", self._path("about")) or {})
+
+    async def get_health(self) -> Health:
+        return Health.from_api(await self._request("GET", self._path("health")) or {})
+
+    async def get_license_tier(self) -> str | None:
+        data = await self._request("GET", self._path("license", "status"))
+        return _opt_str(data.get("tier")) if isinstance(data, dict) else None
+
+    async def get_permissions(self) -> Permissions:
+        data = await self._request("GET", self._path("auth", "me", "permissions"))
+        return Permissions.from_api(data if isinstance(data, dict) else {})
+
+    async def get_environments(self) -> list[Environment]:
+        data = await self._request("GET", self._path("environments"))
+        return [Environment.from_api(d) for d in self._dicts(data)]
+
+    # ---- containers ----------------------------------------------------
+
+    async def get_containers(self, env_id: str) -> list[Container]:
+        data = await self._request(
+            "GET", self._path("containers"), params={"env": env_id, "all": "true"}
+        )
+        return [Container.from_api(d) for d in self._dicts(data)]
+
+    async def get_container_stats(self, env_id: str) -> dict[str, ContainerStats]:
+        data = await self._request(
+            "GET", self._path("containers", "stats", "summary"), params={"env": env_id}
+        )
+        stats = (ContainerStats.from_api(d) for d in self._dicts(data))
+        return {s.id: s for s in stats if s.id}
+
+    async def container_action(
+        self, env_id: str, container_id: str, action: Literal["start", "stop", "restart"]
+    ) -> None:
+        if action not in CONTAINER_ACTIONS:
+            raise ValueError(f"unsupported container action: {action!r}")
+        await self._request(
+            "POST",
+            self._path("containers", container_id, action),
+            params={"env": env_id},
+            timeout=ACTION_TIMEOUT,
+        )
+
+    async def recreate_container(self, env_id: str, container_id: str) -> None:
+        """Pull the image and recreate the container (McHarbor's real update path)."""
+        await self._request(
+            "POST",
+            self._path("containers", container_id, "recreate"),
+            params={"env": env_id},
+            json={"pullImage": True},
+            timeout=LONG_ACTION_TIMEOUT,
+        )
+
+    async def check_container_updates(
+        self, env_id: str, container_ids: list[str]
+    ) -> dict[str, UpdateInfo]:
+        if not container_ids:  # an empty list would mean "all containers" server-side
+            return {}
+        data = await self._request(
+            "POST",
+            self._path("containers", "check-updates"),
+            params={"env": env_id},
+            json={"containerIds": list(container_ids)},
+            timeout=LONG_ACTION_TIMEOUT,
+        )
+        return {
+            cid: UpdateInfo.from_api(d)
+            for d in self._dicts(data)
+            if (cid := _opt_str(d.get("containerId")))
+        }
+
+    # ---- stacks --------------------------------------------------------
+
+    async def get_stacks(self, env_id: str) -> list[Stack]:
+        data = await self._request("GET", self._path("stacks"), params={"env": env_id})
+        return [Stack.from_api(d) for d in self._dicts(data)]
+
+    async def stack_action(
+        self, env_id: str, name: str, action: Literal["up", "stop", "restart", "update"]
+    ) -> None:
+        if action not in STACK_ACTIONS:
+            raise ValueError(f"unsupported stack action: {action!r}")
+        await self._request(
+            "POST",
+            self._path("stacks", name, action),
+            params={"env": env_id},
+            timeout=LONG_ACTION_TIMEOUT if action in ("up", "update") else ACTION_TIMEOUT,
+        )
+
+    async def check_stack_updates(
+        self, names: list[str], *, env_id: str | None = None
+    ) -> dict[str, UpdateInfo]:
+        if not names:  # an empty list would mean "all stacks" server-side
+            return {}
+        data = await self._request(
+            "POST",
+            self._path("stacks", "check-updates"),
+            params={"env": env_id} if env_id else None,
+            json={"stackNames": list(names)},
+            timeout=LONG_ACTION_TIMEOUT,
+        )
+        return {
+            sn: UpdateInfo.from_api(d)
+            for d in self._dicts(data)
+            if (sn := _opt_str(d.get("stackName")))
+        }
+
+    # ---- alerts and approvals -----------------------------------------
+
+    async def get_firing_alerts(self) -> list[AlertEvent]:
+        rows = await self._paginated(self._path("alerts", "events"), {"state": "firing"})
+        return [AlertEvent.from_api(d) for d in rows]
+
+    async def get_approval(self, approval_id: str) -> Approval:
+        data = await self._request("GET", self._path("approvals", approval_id))
+        return Approval.from_api(data if isinstance(data, dict) else {})
+
+    async def get_my_approvals(self, status: str) -> list[Approval]:
+        rows = await self._paginated(self._path("approvals", "mine"), {"status": status})
+        return [Approval.from_api(d) for d in rows]
+
+    async def execute_approval(self, approval_id: str) -> None:
+        """Replay an approved request. Raises if the replayed action itself failed."""
+        data = await self._request(
+            "POST",
+            self._path("approvals", approval_id, "execute"),
+            timeout=LONG_ACTION_TIMEOUT,
+        )
+        if isinstance(data, dict):
+            result = data.get("resultStatus")
+            if isinstance(result, int) and not isinstance(result, bool) and result >= 400:
+                raise McHarborApiError(f"approved action failed (HTTP {result})", result, None)
 
     @staticmethod
     def _decode(raw: bytes) -> dict[str, Any] | None:
