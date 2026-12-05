@@ -1,0 +1,58 @@
+"""Constants for the McHarbor integration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+DOMAIN = "mcharbor"
+
+# Oldest McHarbor server version the integration supports.
+MIN_MCHARBOR_VERSION = (2026, 11, 0)
+
+CONF_VERIFY_SSL = "verify_ssl"
+CONF_ENVIRONMENTS = "environments"
+CONF_UPDATE_INTERVAL_HOURS = "update_interval_hours"
+CONF_ALERT_NOTIFICATIONS = "alert_notifications"
+
+DEFAULT_UPDATE_INTERVAL_HOURS = 6
+MIN_UPDATE_INTERVAL_HOURS = 1
+DEFAULT_ALERT_NOTIFICATIONS = True
+
+RESYNC_INTERVAL = timedelta(minutes=5)
+FALLBACK_POLL_INTERVAL = timedelta(seconds=30)
+ALERT_POLL_INTERVAL = timedelta(seconds=60)
+APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
+
+STACKS_REFETCH_DEBOUNCE = 2.0
+
+SSE_BACKOFF_MIN = 2.0
+SSE_BACKOFF_MAX = 300.0
+
+EVENT_ALERT = "mcharbor_alert"
+EVENT_APPROVAL = "mcharbor_approval"
+
+# Permissions the API key must hold for the integration to work.
+REQUIRED_PERMISSIONS = (
+    "environments.view",
+    "containers.view",
+    "stacks.view",
+    "events.view",
+)
+
+# Allowlist of permissions the key may hold (key-scope policy).
+ALLOWED_PERMISSIONS = (
+    "environments.view",
+    "containers.view",
+    "containers.manage",
+    "stacks.view",
+    "stacks.manage",
+    "events.view",
+    "alerts.view",
+    "account.self.manage",
+    "host.view",
+    "updates.view",
+)
+
+# License tiers: warn on these, refuse on those.
+WARN_TIERS = ("homelab", "non_commercial", "unlicensed")
+REFUSE_TIERS = ("commercial", "enterprise", "trial", "nfr")
