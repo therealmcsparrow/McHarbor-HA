@@ -245,23 +245,17 @@ async def test_check_stack_updates(client, mch_state):
             ]
         ),
     )
-    out = await client.check_stack_updates(["media", "dns"])
+    out = await client.check_stack_updates("e1", ["media", "dns"])
     assert out["media"].update_available is True
     assert out["dns"].update_available is False
     seen = last(mch_state)
-    assert seen.query == {}
+    assert seen.query == {"env": "e1"}
     assert jsonlib.loads(seen.body) == {"stackNames": ["media", "dns"]}
-
-
-async def test_check_stack_updates_with_env(client, mch_state):
-    mch_state.reply("POST", "/api/stacks/check-updates", payload=ok([]))
-    assert await client.check_stack_updates(["media"], env_id="e1") == {}
-    assert last(mch_state).query == {"env": "e1"}
 
 
 async def test_check_stack_updates_empty_list_skips_request(client, mch_state):
     # An empty list means "all stacks" to McHarbor, so it must never be sent.
-    assert await client.check_stack_updates([]) == {}
+    assert await client.check_stack_updates("e1", []) == {}
     assert mch_state.seen == []
 
 
@@ -300,7 +294,9 @@ async def test_firing_alerts_stops_on_empty_page(client, mch_state):
     assert len(mch_state.seen) == 2
 
 
-async def test_firing_alerts_hard_page_cap(client, mch_state):
+async def test_firing_alerts_hard_page_cap(client, mch_state, caplog):
+    from custom_components.mcharbor.api.client import MAX_PAGES
+
     async def handler(request):
         from aiohttp import web
 
@@ -308,9 +304,11 @@ async def test_firing_alerts_hard_page_cap(client, mch_state):
         return web.json_response(page([_alert(1)], 1, 10**9))
 
     mch_state.on("GET", "/api/alerts/events", handler)
-    out = await client.get_firing_alerts()
-    assert 0 < len(out) <= 100
-    assert len(mch_state.seen) <= 100
+    with caplog.at_level("WARNING", logger="custom_components.mcharbor.api.client"):
+        out = await client.get_firing_alerts()
+    assert len(out) == MAX_PAGES
+    assert len(mch_state.seen) == MAX_PAGES
+    assert any("truncated" in r.getMessage() for r in caplog.records)
 
 
 async def test_firing_alerts_stops_at_last_page(client, mch_state):

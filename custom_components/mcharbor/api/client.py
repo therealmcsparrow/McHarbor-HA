@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json as jsonlib
+import logging
+from collections.abc import AsyncIterator
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
@@ -29,9 +31,14 @@ from .models import (
     UpdateInfo,
     _opt_str,
 )
+from .sse import SseEvent, parse_sse
+
+_LOGGER = logging.getLogger(__name__)
 
 REASON_APPROVAL_REQUIRED = "approval_required"
 
+STREAM_CONNECT_TIMEOUT = 15
+MAX_ERROR_BODY = 65536  # read at most this much of an error body on the stream
 ACTION_TIMEOUT = 60
 LONG_ACTION_TIMEOUT = 300
 PAGE_SIZE = 100
@@ -91,16 +98,11 @@ class McHarborClient:
         timeout: float = 15,
     ) -> Any:
         """Send a request and return the envelope's data, mapping failures to errors."""
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "User-Agent": self._user_agent,
-            "Accept": "application/json",
-        }
         try:
             async with self._session.request(
                 method,
                 f"{self._base_url}{path}",
-                headers=headers,
+                headers=self._headers("application/json"),
                 params=params,
                 json=json,
                 ssl=self._verify_ssl,
@@ -108,16 +110,52 @@ class McHarborClient:
             ) as resp:
                 status = resp.status
                 raw = await resp.read()
-        except TimeoutError:
-            raise McHarborConnectionError("request timed out") from None
-        except aiohttp.ClientError as err:
-            # Do not chain or echo the original text: it may contain request details.
-            raise McHarborConnectionError(f"cannot connect: {type(err).__name__}") from None
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise self._transport_error(err) from None
 
         body = self._decode(raw)
         return self._unwrap(status, body)
 
+    async def stream_events(self, env_id: str) -> AsyncIterator[SseEvent]:
+        """Yield Docker events for an environment until the server closes the stream.
+
+        There is no total or read timeout: McHarbor sends no heartbeat, so a
+        silent stream is normal. Only connecting is time-limited. The caller
+        decides whether and when to reconnect.
+        """
+        try:
+            async with self._session.get(
+                f"{self._base_url}{self._path('events', 'stream')}",
+                headers=self._headers("text/event-stream"),
+                params={"env": env_id},
+                ssl=self._verify_ssl,
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=STREAM_CONNECT_TIMEOUT),
+            ) as resp:
+                if resp.status != 200:
+                    raw = await resp.content.read(MAX_ERROR_BODY)
+                    # Raises for every error status; a 2xx that is not 200 is unexpected.
+                    self._unwrap(resp.status, self._decode(raw))
+                    raise McHarborApiError(f"unexpected HTTP {resp.status}", resp.status, None)
+                async for event in parse_sse(resp.content):
+                    yield event
+        except (TimeoutError, aiohttp.ClientError, ValueError) as err:
+            raise self._transport_error(err) from None
+
     # ---- helpers -------------------------------------------------------
+
+    def _headers(self, accept: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._api_key}",
+            "User-Agent": self._user_agent,
+            "Accept": accept,
+        }
+
+    @staticmethod
+    def _transport_error(err: Exception) -> McHarborConnectionError:
+        """Map a transport failure to our error; its own text may hold request details."""
+        if isinstance(err, TimeoutError):
+            return McHarborConnectionError("request timed out")
+        return McHarborConnectionError(f"cannot connect: {type(err).__name__}")
 
     @staticmethod
     def _dicts(data: Any) -> list[dict[str, Any]]:
@@ -155,6 +193,8 @@ class McHarborClient:
                 and page_no >= total_pages
             ):
                 break
+        else:
+            _LOGGER.warning("Result truncated: %s hit the %d page limit", path, MAX_PAGES)
         return items
 
     # ---- instance ------------------------------------------------------
@@ -250,15 +290,13 @@ class McHarborClient:
             timeout=LONG_ACTION_TIMEOUT if action in ("up", "update") else ACTION_TIMEOUT,
         )
 
-    async def check_stack_updates(
-        self, names: list[str], *, env_id: str | None = None
-    ) -> dict[str, UpdateInfo]:
+    async def check_stack_updates(self, env_id: str, names: list[str]) -> dict[str, UpdateInfo]:
         if not names:  # an empty list would mean "all stacks" server-side
             return {}
         data = await self._request(
             "POST",
             self._path("stacks", "check-updates"),
-            params={"env": env_id} if env_id else None,
+            params={"env": env_id},
             json={"stackNames": list(names)},
             timeout=LONG_ACTION_TIMEOUT,
         )
