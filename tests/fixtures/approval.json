@@ -1,0 +1,18 @@
+{
+  "id": "ap1",
+  "ruleId": "r1",
+  "category": "stacks",
+  "requesterId": "u1",
+  "requesterName": "ha",
+  "environmentId": "env1",
+  "method": "POST",
+  "path": "/api/stacks/media/stop",
+  "resourceName": "media",
+  "status": "executed",
+  "requiredApprovers": 1,
+  "approvalsCount": 1,
+  "expiresAt": "2026-12-05T21:00:00Z",
+  "resultStatus": 200,
+  "resultCode": "",
+  "decisions": []
+}
