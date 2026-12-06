@@ -14,6 +14,16 @@ def open_png(name: str) -> Image.Image:
     return Image.open(BRAND / name)
 
 
+def test_every_workflow_has_read_only_token_permissions():
+    import yaml
+
+    workflows = sorted((Path(__file__).parent.parent / ".github" / "workflows").glob("*.yml"))
+    assert workflows
+    for path in workflows:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc.get("permissions") == {"contents": "read"}, path.name
+
+
 def test_manifest_fields():
     m = json.loads(MANIFEST.read_text())
     assert m["domain"] == "mcharbor"

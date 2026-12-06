@@ -67,6 +67,10 @@ Optional:
 
 Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration.
 
+> **Warning about `containers.manage` and `stacks.manage`.** In McHarbor these permissions allow much more than start, stop, restart and update. They also allow exec into containers, creating containers, and editing and deploying compose stacks. Home Assistant never does any of this, but a leaked key with these permissions can. That can mean root on the Docker host. Treat a key with either permission like a root credential.
+>
+> **Recommendation:** if you only want to monitor, create a read-only key with just the required view permissions (`environments.view`, `containers.view`, `stacks.view`, `events.view`) and add `alerts.view` if you want alerts. Do not add any `manage` permission to it.
+
 > **Warning about `account.self.manage`.** This permission lets Home Assistant run an action after someone approves it in McHarbor. It also grants account self-management. If the key leaks, an attacker could abuse that permission to take over the account. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor.
 
 ### Key scope: commercial and homelab installs
@@ -225,7 +229,7 @@ McHarbor can hold an action until someone approves it. When that happens:
 Rules that never change:
 
 - Actions are never retried. A held, denied or failed action stays visible. It does not run again on its own.
-- After a Home Assistant restart, the integration picks up the approvals this key requested and re-creates their notifications. An approval that is already approved is never run automatically after a restart. The notification tells you to run it in McHarbor.
+- After a Home Assistant restart, the integration picks up the approvals that Home Assistant itself requested (it stores their ids) and re-creates their notifications. Approvals that were requested elsewhere, even with the same key's user, are ignored. Home Assistant only runs an approved action that is one of its own start, stop, restart or update calls. An approval that is already approved is never run automatically after a restart. The notification tells you to run it in McHarbor.
 - An `approved` state does not fire its own event. You see `executed` or `failed` next, or only the notification when the key lacks `account.self.manage`.
 
 Any other failure raises an error in Home Assistant. A refused permission names the permission the key lacks.
@@ -236,6 +240,7 @@ The diagnostics download contains counts and flags only: McHarbor version, licen
 
 ## Security notes
 
+- `containers.manage` and `stacks.manage` also allow exec, creating containers and compose edits in McHarbor. A leaked key with them can mean root on the Docker host. Use a read-only key if you only need monitoring.
 - Use a narrow key named "Home Assistant" and give it only what you need. See [Create the API key](#create-the-api-key).
 - Leave `account.self.manage` off unless you need to run approved actions from Home Assistant.
 - The key is stored in the Home Assistant config entry. It is kept out of logs, diagnostics and error messages.
