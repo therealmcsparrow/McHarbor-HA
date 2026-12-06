@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -188,11 +188,11 @@ async def test_action_failure_not_retried(hass):
 async def test_approval_required_does_not_raise_and_tracks(hass):
     entry, client = await _setup(hass)
     client.stack_action.side_effect = McHarborApprovalRequired(HOLD)
-    await _call(hass, "switch", "turn_off", "switch.media_running")
+    with patch.object(entry.runtime_data.approvals, "track") as track:
+        await _call(hass, "switch", "turn_off", "switch.media_running")
     assert client.stack_action.await_count == 1
-    tracked = entry.runtime_data.approvals.tracked
-    assert len(tracked) == 1
-    args, kwargs = tracked[0]
+    track.assert_called_once()
+    args, kwargs = track.call_args
     assert args == (HOLD,)
     assert kwargs["label"] == "Stop stack media"
     assert kwargs["entity_id"] == "switch.media_running"

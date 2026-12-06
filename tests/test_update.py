@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.update import UpdateEntityFeature
@@ -182,8 +183,9 @@ async def test_install_approval_tracked(hass):
     entry, client = await _setup(hass)
     await _check(hass, entry)
     client.stack_action.side_effect = McHarborApprovalRequired(HOLD)
-    await _install(hass, "update.media_update")
-    args, kwargs = entry.runtime_data.approvals.tracked[0]
+    with patch.object(entry.runtime_data.approvals, "track") as track:
+        await _install(hass, "update.media_update")
+    args, kwargs = track.call_args
     assert args == (HOLD,)
     assert kwargs["label"] == "Update stack media"
     assert kwargs["entity_id"] == "update.media_update"

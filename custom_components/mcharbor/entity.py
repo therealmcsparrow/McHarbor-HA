@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -169,3 +169,15 @@ class McHarborEntity(CoordinatorEntity[EnvironmentCoordinator]):
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_{key}"
         self._attr_translation_key = key
+
+    def with_pending_approval(self, attrs: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """`attrs` plus `pending_approval` (the approval id) while an action is held."""
+        data: McHarborData = self.coordinator.config_entry.runtime_data
+        pending = data.approvals.pending_for(self.entity_id)
+        if pending is None:
+            return attrs
+        return {**(attrs or {}), "pending_approval": pending}
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        return self.with_pending_approval()

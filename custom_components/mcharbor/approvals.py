@@ -1,24 +1,273 @@
-"""Approval tracking (stub; Task 12 replaces the body)."""
+"""Follows actions that McHarbor holds for approval.
+
+One poll task per approval. The tracker never re-sends the held action; the only
+write it ever makes is the single `execute` call for an approved request, and that
+is never retried.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+from urllib.parse import unquote
+
+from homeassistant.components import persistent_notification
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from .api.client import McHarborClient, normalize_url
+from .api.models import Approval, ApprovalHold
+from .const import APPROVAL_POLL_INTERVAL, CONF_URL, DOMAIN, EVENT_APPROVAL
+
+if TYPE_CHECKING:
+    from asyncio import Task
+
+    from . import McHarborConfigEntry, McHarborData
+    from .coordinator import EnvironmentCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+PERM_SELF_MANAGE = "account.self.manage"
+APPROVALS_ROUTE = "/oncall/approvals"
+NOTIFICATION_TITLE = "McHarbor approval"
+MAX_TEXT = 100
+
+# Notification texts. Persistent notifications are not translated by HA.
+MSG_WAITING = "{label} is waiting for approval in McHarbor"
+MSG_APPROVED_MANUAL = "Approved: run it in McHarbor"
+MSG_EXECUTING = "{label} is approved and is being run"
+MSG_FAILED = "{label} was approved, but running it failed. Check McHarbor"
+MSG_ENDED = {
+    "denied": "{label} was denied in McHarbor",
+    "expired": "{label} expired before it was approved",
+    "cancelled": "{label} was cancelled in McHarbor",
+}
+LINK_TEXT = "Open approvals in McHarbor"
+
+STATE_PENDING = "pending"
+STATE_EXECUTED = "executed"
+STATE_FAILED = "failed"
+
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~&])")
+_WHITESPACE = re.compile(r"\s+")
+
+
+def _clean(text: str) -> str:
+    """Single line, capped; server text is never trusted."""
+    return _WHITESPACE.sub(" ", text).strip()[:MAX_TEXT]
+
+
+def _escape(text: str) -> str:
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+
+
+@dataclass
+class _Tracked:
+    hold: ApprovalHold
+    label: str
+    entity_id: str | None
+    coordinator: EnvironmentCoordinator | None
+    task: Task[None] | None = None
+    execute_started: bool = False
+    error_logged: bool = False
+    ended: bool = field(default=False)
 
 
 class ApprovalTracker:
-    """Placeholder with loose signatures so later tasks can fill in the real ones."""
+    """Notification, event and entity attribute for each approval held by McHarbor."""
 
-    def __init__(self) -> None:
-        self.tracked: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: McHarborConfigEntry,
+        client: McHarborClient,
+        data: McHarborData,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._client = client
+        self._data = data
+        self._tracked: dict[str, _Tracked] = {}
+        self._stopped = False
 
-    def track(self, *args: Any, **kwargs: Any) -> None:
-        self.tracked.append((args, kwargs))
+    # ---- public ---------------------------------------------------------
 
-    def resume(self, *args: Any, **kwargs: Any) -> None:
-        """Nothing to resume yet."""
-
-    def stop(self, *args: Any, **kwargs: Any) -> None:
-        """Nothing to stop yet."""
-
-    def pending_for(self, *args: Any, **kwargs: Any) -> None:
+    def pending_for(self, entity_id: str | None) -> str | None:
+        if entity_id is None:
+            return None
+        for approval_id, item in self._tracked.items():
+            if item.entity_id == entity_id:
+                return approval_id
         return None
+
+    def track(
+        self,
+        hold: ApprovalHold,
+        *,
+        label: str,
+        entity_id: str | None,
+        coordinator: EnvironmentCoordinator | None,
+    ) -> None:
+        if self._stopped or not hold.approval_id or hold.approval_id in self._tracked:
+            return
+        item = _Tracked(hold, label, entity_id, coordinator)
+        self._tracked[hold.approval_id] = item
+        self._notify(item, MSG_WAITING.format(label=_escape(_clean(label))))
+        self._fire(item, STATE_PENDING)
+        self._entities_changed(item)
+        item.task = self._entry.async_create_background_task(
+            self._hass, self._poll(item), f"mcharbor_approval_{hold.approval_id}"
+        )
+
+    async def resume(self) -> None:
+        """Pick up approvals this key requested before a restart."""
+        for status in ("pending", "approved"):
+            try:
+                rows = await self._client.get_my_approvals(status)
+            except Exception as err:  # noqa: BLE001 - never block start-up
+                _LOGGER.warning("Resuming %s approvals failed (%s)", status, type(err).__name__)
+                continue
+            for row in rows:
+                if not row.id:
+                    continue
+                entity_id, coordinator = self._locate(row)
+                hold = ApprovalHold(row.id, row.category, 0, row.expires_at)
+                label = _clean(f"{row.method} {row.resource_name}")
+                self.track(hold, label=label, entity_id=entity_id, coordinator=coordinator)
+
+    async def stop(self) -> None:
+        self._stopped = True
+        tasks = [i.task for i in self._tracked.values() if i.task is not None]
+        self._tracked.clear()
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    # ---- polling --------------------------------------------------------
+
+    async def _poll(self, item: _Tracked) -> None:
+        approval_id = item.hold.approval_id
+        interval = APPROVAL_POLL_INTERVAL.total_seconds()
+        while not item.ended and not self._stopped:
+            await asyncio.sleep(interval)
+            try:
+                approval: Approval | None = await self._client.get_approval(approval_id)
+            except Exception as err:  # noqa: BLE001 - keep polling
+                approval = None
+                if not item.error_logged:
+                    item.error_logged = True
+                    _LOGGER.warning("Polling approval failed (%s)", type(err).__name__)
+            status = approval.status if approval is not None else STATE_PENDING
+            expires = (approval.expires_at if approval else None) or item.hold.expires_at
+
+            if status == STATE_EXECUTED:
+                await self._finish(item, STATE_EXECUTED, dismiss=True, refresh=True)
+            elif status in MSG_ENDED:
+                await self._finish(item, status, message=MSG_ENDED[status])
+            elif status == STATE_PENDING and expires is not None and expires <= dt_util.utcnow():
+                await self._finish(item, "expired", message=MSG_ENDED["expired"])
+            elif status == "approved" and not item.execute_started:
+                await self._on_approved(item)
+
+    async def _on_approved(self, item: _Tracked) -> None:
+        if not self._data.permissions.has(PERM_SELF_MANAGE):
+            await self._finish(item, "approved", message=MSG_APPROVED_MANUAL, fire=False)
+            return
+        item.execute_started = True  # exactly one attempt, never retried
+        self._notify(item, MSG_EXECUTING.format(label=_escape(_clean(item.label))))
+        try:
+            await self._client.execute_approval(item.hold.approval_id)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Running an approved action failed (%s)", type(err).__name__)
+            await self._finish(item, STATE_FAILED, message=MSG_FAILED, refresh=True)
+
+    async def _finish(
+        self,
+        item: _Tracked,
+        state: str,
+        *,
+        message: str | None = None,
+        dismiss: bool = False,
+        fire: bool = True,
+        refresh: bool = False,
+    ) -> None:
+        item.ended = True
+        approval_id = item.hold.approval_id
+        if self._tracked.get(approval_id) is item:
+            del self._tracked[approval_id]
+        if dismiss:
+            persistent_notification.async_dismiss(self._hass, self._notification_id(approval_id))
+        elif message is not None:
+            text = message.format(label=_escape(_clean(item.label))) if "{label}" in message else (
+                f"{_escape(_clean(item.label))}\n\n{message}"
+            )
+            self._notify(item, text)
+        if fire:
+            self._fire(item, state)
+        self._entities_changed(item)
+        if refresh and item.coordinator is not None:
+            await item.coordinator.async_request_refresh()
+            await item.coordinator.async_request_stacks_refresh()
+
+    # ---- helpers --------------------------------------------------------
+
+    @staticmethod
+    def _notification_id(approval_id: str) -> str:
+        return f"mcharbor_approval_{approval_id}"
+
+    def _link(self) -> str:
+        base = normalize_url(self._entry.data[CONF_URL])
+        return (base + APPROVALS_ROUTE).replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+    def _notify(self, item: _Tracked, text: str) -> None:
+        persistent_notification.async_create(
+            self._hass,
+            f"{text}\n\n[{LINK_TEXT}]({self._link()})",
+            title=NOTIFICATION_TITLE,
+            notification_id=self._notification_id(item.hold.approval_id),
+        )
+
+    def _fire(self, item: _Tracked, state: str) -> None:
+        self._hass.bus.async_fire(
+            EVENT_APPROVAL,
+            {
+                "approval_id": item.hold.approval_id,
+                "state": state,
+                "action": item.label,
+                "entity_id": item.entity_id,
+            },
+        )
+
+    @staticmethod
+    def _entities_changed(item: _Tracked) -> None:
+        if item.coordinator is not None:
+            item.coordinator.async_update_listeners()
+
+    def _locate(self, row: Approval) -> tuple[str | None, EnvironmentCoordinator | None]:
+        """Entity and coordinator for a stack or container route; (None, None) if unknown."""
+        parts = [unquote(p) for p in row.path.split("/") if p]
+        if len(parts) < 3 or parts[0] != "api":
+            return None, None
+        kind, ref = parts[1], parts[2]
+        iid = self._data.instance_id
+        for env_id, coordinator in self._data.environments.items():
+            snapshot = coordinator.data
+            if snapshot is None:
+                continue
+            if kind == "stacks" and ref in snapshot.stacks:
+                unique_id = f"{iid}_stack_{ref}_running"
+            elif kind == "containers":
+                name = next((n for n, c in snapshot.containers.items() if c.id == ref), None)
+                if name is None:
+                    continue
+                unique_id = f"{iid}_{env_id}_container_{name}_running"
+            else:
+                continue
+            entity_id = er.async_get(self._hass).async_get_entity_id("switch", DOMAIN, unique_id)
+            return entity_id, coordinator
+        return None, None

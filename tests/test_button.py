@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -72,8 +73,9 @@ async def test_button_failure_not_retried(hass):
 async def test_button_approval_tracked(hass):
     entry, client = await _setup(hass)
     client.stack_action.side_effect = McHarborApprovalRequired(HOLD)
-    await _press(hass, "button.media_restart")
-    args, kwargs = entry.runtime_data.approvals.tracked[0]
+    with patch.object(entry.runtime_data.approvals, "track") as track:
+        await _press(hass, "button.media_restart")
+    args, kwargs = track.call_args
     assert args == (HOLD,)
     assert kwargs["label"] == "Restart stack media"
     assert kwargs["entity_id"] == "button.media_restart"

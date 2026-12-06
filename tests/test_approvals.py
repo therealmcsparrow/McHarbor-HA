@@ -1,0 +1,292 @@
+"""Tests for the approval tracker."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    async_capture_events,
+    async_fire_time_changed,
+    async_get_persistent_notifications,
+)
+
+from custom_components.mcharbor.api.errors import (
+    McHarborApiError,
+    McHarborApprovalRequired,
+    McHarborConnectionError,
+)
+from custom_components.mcharbor.api.models import Approval, ApprovalHold, Permissions
+from custom_components.mcharbor.approvals import (
+    MSG_APPROVED_MANUAL,
+    _clean,
+)
+from custom_components.mcharbor.const import EVENT_APPROVAL
+from tests._setup import make_client, make_entry, result, setup
+
+MANAGE = Permissions(
+    permissions=frozenset(
+        {"environments.view", "containers.view", "stacks.view", "stacks.manage",
+         "containers.manage", "events.view", "account.self.manage"}
+    ),
+    wildcard=False,
+)
+NO_SELF = replace(MANAGE, permissions=MANAGE.permissions - {"account.self.manage"})
+NID = "mcharbor_approval_appr-1"
+SWITCH = "switch.media_running"
+
+
+def _hold(expires=None) -> ApprovalHold:
+    return ApprovalHold(
+        approval_id="appr-1",
+        category="stack",
+        required_approvers=1,
+        expires_at=expires or datetime(2030, 1, 1, tzinfo=UTC),
+    )
+
+
+def _approval(status, expires=None, **kw) -> Approval:
+    base = {
+        "id": "appr-1",
+        "status": status,
+        "category": "stacks",
+        "environment_id": "1",
+        "method": "POST",
+        "path": "/api/stacks/media/stop",
+        "resource_name": "media",
+        "expires_at": expires or datetime(2030, 1, 1, tzinfo=UTC),
+        "result_status": None,
+        "result_code": "",
+    }
+    base.update(kw)
+    return Approval(**base)
+
+
+async def _setup(hass, perms=MANAGE):
+    client = make_client()
+    client.get_my_approvals.return_value = []
+    client.get_approval.return_value = _approval("pending")
+    entry = make_entry()
+    await setup(hass, entry, client, validation=result(perms=perms))
+    return entry, client
+
+
+async def _hold_action(hass, client, hold=None):
+    client.stack_action.side_effect = McHarborApprovalRequired(hold or _hold())
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": SWITCH}, blocking=True
+    )
+    await hass.async_block_till_done()
+
+
+async def _tick(hass, freezer, seconds=31):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+def _pending_attr(hass):
+    return hass.states.get(SWITCH).attributes.get("pending_approval")
+
+
+async def test_hold_creates_notification_event_and_attribute(hass):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    note = async_get_persistent_notifications(hass)[NID]
+    assert "Stop stack media" in note["message"]
+    assert "is waiting for approval in McHarbor" in note["message"]
+    assert "http://mcharbor.local/oncall/approvals" in note["message"]
+    assert [e.data for e in events] == [
+        {"approval_id": "appr-1", "state": "pending", "action": "Stop stack media",
+         "entity_id": SWITCH}
+    ]
+    assert _pending_attr(hass) == "appr-1"
+    assert entry.runtime_data.approvals.pending_for(SWITCH) == "appr-1"
+    assert client.stack_action.await_count == 1
+
+
+async def test_approved_with_self_manage_executes_then_executed_clears(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once_with("appr-1")
+    assert NID in async_get_persistent_notifications(hass)
+    client.get_approval.return_value = _approval("executed", result_status=200)
+    client.get_environments.reset_mock()
+    await _tick(hass, freezer)
+    assert NID not in async_get_persistent_notifications(hass)
+    assert events[-1].data["state"] == "executed"
+    assert _pending_attr(hass) is None
+    assert client.get_environments.await_count >= 1  # coordinator refreshed
+    client.execute_approval.assert_awaited_once()
+    # polling ended
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+
+
+async def test_execute_does_not_repeat_while_executing(hass, freezer):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.get_approval.return_value = _approval("executing")
+    await _tick(hass, freezer)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once()
+
+
+async def test_execute_failure_reports_failed_and_stops(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    client.execute_approval.side_effect = McHarborApiError("approved action failed", 500, None)
+    await _tick(hass, freezer)
+    note = async_get_persistent_notifications(hass)[NID]
+    assert "failed" in note["message"].lower()
+    assert events[-1].data["state"] == "failed"
+    assert _pending_attr(hass) is None
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+    client.execute_approval.assert_awaited_once()
+
+
+async def test_approved_without_self_manage_tells_user(hass, freezer):
+    entry, client = await _setup(hass, perms=NO_SELF)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_not_awaited()
+    assert MSG_APPROVED_MANUAL in async_get_persistent_notifications(hass)[NID]["message"]
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["denied", "expired", "cancelled"])
+async def test_denied_updates_notification_and_fires_event(hass, freezer, state):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval(state)
+    await _tick(hass, freezer)
+    assert state in async_get_persistent_notifications(hass)[NID]["message"].lower()
+    assert events[-1].data == {
+        "approval_id": "appr-1", "state": state, "action": "Stop stack media",
+        "entity_id": SWITCH,
+    }
+    assert _pending_attr(hass) is None
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+
+
+async def test_expires_at_stops_polling(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    expires = dt_util.utcnow() + timedelta(seconds=45)
+    client.get_approval.return_value = _approval("pending", expires=expires)
+    await _hold_action(hass, client, _hold(expires))
+    await _tick(hass, freezer)  # t=31: still pending
+    assert events[-1].data["state"] == "pending"
+    await _tick(hass, freezer)  # t=62: past expiry
+    assert events[-1].data["state"] == "expired"
+    assert _pending_attr(hass) is None
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+
+
+async def test_resume_on_start_recreates_tracking(hass, freezer):
+    entry, client = await _setup(hass)
+    client.get_my_approvals.side_effect = lambda status: (
+        [_approval("pending")] if status == "pending" else
+        [_approval("approved", id="appr-2", resource_name="media\nx")]
+    )
+    client.get_my_approvals.reset_mock()  # setup already resumed once, in the background
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    assert [c.args for c in client.get_my_approvals.await_args_list] == [
+        ("pending",), ("approved",)]
+    notes = async_get_persistent_notifications(hass)
+    assert "POST media" in notes[NID]["message"]
+    assert "mcharbor_approval_appr-2" in notes
+    assert "\n" not in notes["mcharbor_approval_appr-2"]["message"].split("waiting")[0]
+    assert entry.runtime_data.approvals.pending_for(SWITCH) == "appr-1"
+    assert _pending_attr(hass) == "appr-1"
+    client.get_approval.return_value = _approval("executed")
+    await _tick(hass, freezer)
+    assert NID not in async_get_persistent_notifications(hass)
+    assert _pending_attr(hass) is None
+
+
+async def test_resume_unknown_path_has_no_entity(hass):
+    entry, client = await _setup(hass)
+    client.get_my_approvals.side_effect = lambda status: (
+        [_approval("pending", path="/api/other/x")] if status == "pending" else []
+    )
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    assert NID in async_get_persistent_notifications(hass)
+    assert _pending_attr(hass) is None
+
+
+async def test_resume_error_is_swallowed(hass):
+    entry, client = await _setup(hass)
+    client.get_my_approvals.side_effect = McHarborConnectionError("down")
+    await entry.runtime_data.approvals.resume()
+    assert async_get_persistent_notifications(hass) == {}
+
+
+async def test_poll_error_does_not_resend_action(hass, freezer, caplog):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    client.get_approval.side_effect = McHarborConnectionError("secret-key-123 down")
+    await _tick(hass, freezer)
+    await _tick(hass, freezer)
+    assert client.get_approval.await_count == 2
+    assert client.stack_action.await_count == 1
+    assert caplog.text.count("Polling approval") == 1
+    assert "secret-key-123" not in caplog.text
+    # still polling: recovery is noticed
+    client.get_approval.side_effect = None
+    client.get_approval.return_value = _approval("denied")
+    await _tick(hass, freezer)
+    assert _pending_attr(hass) is None
+
+
+async def test_unload_cancels_polls(hass, freezer):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    tracker = entry.runtime_data.approvals
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    client.get_approval.reset_mock()
+    await _tick(hass, freezer)
+    client.get_approval.assert_not_awaited()
+    assert tracker.pending_for(SWITCH) is None
+
+
+async def test_notification_text_is_sanitized(hass):
+    entry, client = await _setup(hass)
+    label = "Stop [x](http://evil) *b*\n# head " + "A" * 300
+    entry.runtime_data.approvals.track(
+        _hold(), label=label, entity_id=None, coordinator=entry.runtime_data.environments["1"]
+    )
+    await hass.async_block_till_done()
+    msg = async_get_persistent_notifications(hass)[NID]["message"]
+    assert "\n# head" not in msg
+    assert "[x](http" not in msg
+    assert "\\[x\\]\\(http" in msg
+    assert "A" * 101 not in msg
+    with patch("custom_components.mcharbor.approvals.MAX_TEXT", 5):
+        assert _clean("abcdefgh\nij") == "abcde"

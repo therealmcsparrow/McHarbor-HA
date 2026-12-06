@@ -74,7 +74,8 @@ class McHarborData:
     updates: dict[str, UpdateCoordinator] = field(default_factory=dict)
     # Task 13 tightens this type.
     alerts: Any | None = None
-    approvals: ApprovalTracker = field(default_factory=ApprovalTracker)
+    # Built in async_setup_entry once this object exists (the tracker needs it).
+    approvals: ApprovalTracker = field(init=False)
 
 
 type McHarborConfigEntry = ConfigEntry[McHarborData]
@@ -189,6 +190,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             for env_id, coordinator in coordinators.items()
         },
     )
+    data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
     try:
@@ -217,6 +219,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             listener.start()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        # In the background: a slow McHarbor must not hold up setup.
+        entry.async_create_background_task(
+            hass, data.approvals.resume(), f"{DOMAIN}_resume_approvals"
+        )
     except BaseException:
         # Setup failed (including reauth): nothing may keep running.
         await _async_cleanup(data)
@@ -231,6 +237,10 @@ async def _async_cleanup(data: McHarborData) -> None:
             await listener.stop()
         except Exception as err:  # noqa: BLE001 - keep cleaning up
             _LOGGER.warning("Stopping an event listener failed (%s)", type(err).__name__)
+    try:
+        await data.approvals.stop()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("Stopping approval tracking failed (%s)", type(err).__name__)
     for coordinator in (*data.updates.values(), *data.environments.values()):
         try:
             await coordinator.async_shutdown()

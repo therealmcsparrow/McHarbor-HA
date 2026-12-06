@@ -136,8 +136,8 @@ class _CheckedUpdate:
         info = self._info()
         if info is not None and info.error:
             # The server's text only, capped; never the key.
-            return {"check_error": info.error[:_MAX_ERROR_LEN]}
-        return None
+            return self.with_pending_approval({"check_error": info.error[:_MAX_ERROR_LEN]})
+        return self.with_pending_approval()
 
 
 class StackUpdate(_CheckedUpdate, StackControl, UpdateEntity):

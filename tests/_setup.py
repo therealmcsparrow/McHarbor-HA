@@ -76,6 +76,7 @@ def make_client(envs=None, containers=None, stacks=None) -> AsyncMock:
         else [container("plex"), container("standalone", stack=None)]
     )
     client.get_stacks.return_value = stacks if stacks is not None else [stack()]
+    client.get_my_approvals.return_value = []
     client.get_container_stats.return_value = {
         "id-plex": ContainerStats(id="id-plex", cpu_percent=12.5, mem_percent=33.0),
     }
