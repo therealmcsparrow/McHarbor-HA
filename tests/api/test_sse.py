@@ -8,8 +8,12 @@ from collections.abc import AsyncIterator
 import pytest
 from aiohttp import web
 
-from custom_components.mcharbor.api import McHarborApiError, McHarborAuthError
-from custom_components.mcharbor.api.sse import SseEvent, parse_sse
+from custom_components.mcharbor.api import (
+    McHarborApiError,
+    McHarborAuthError,
+    McHarborConnectionError,
+)
+from custom_components.mcharbor.api.sse import SseEvent, SseFrameTooLarge, parse_sse
 
 
 async def lines(text: str) -> AsyncIterator[bytes]:
@@ -93,6 +97,70 @@ async def test_parse_sse_drops_unterminated_final_frame():
 async def test_parse_sse_event_name_does_not_leak_between_frames():
     events = await collect('event: a\ndata: {"n":1}\n\ndata: {"n":2}\n\n')
     assert [e.event for e in events] == ["a", "message"]
+
+
+# ---- size caps (M5-M1) --------------------------------------------------
+
+MIB = 1024 * 1024
+
+
+async def test_parse_sse_endless_frame_stops_before_the_buffer_grows():
+    """A frame that never ends is dropped once it passes 1 MiB; no more input is read."""
+    pulled = 0
+
+    async def endless() -> AsyncIterator[bytes]:
+        nonlocal pulled
+        yield b"event: container\n"
+        while True:
+            pulled += 1
+            yield b"data: " + b"x" * 10_000 + b"\n"
+
+    with pytest.raises(SseFrameTooLarge):
+        async for _ in parse_sse(endless()):
+            pass
+    assert pulled <= MIB // 10_000 + 2
+
+
+async def test_parse_sse_single_oversized_line_raises():
+    async def one() -> AsyncIterator[bytes]:
+        yield b"data: " + b"x" * (MIB + 1) + b"\n"
+
+    with pytest.raises(SseFrameTooLarge):
+        async for _ in parse_sse(one()):
+            pass
+
+
+async def test_parse_sse_cap_is_per_frame_not_per_stream():
+    frame = 'data: {"a":"' + "y" * 600_000 + '"}\n\n'
+    events = await collect(frame * 5)  # 3 MB in total, each frame under the cap
+    assert len(events) == 5
+
+
+async def test_parse_sse_comment_and_event_lines_do_not_accumulate():
+    text = (": c\n" + "event: a\n") * 100_000 + 'data: {"n":1}\n\n'
+    assert [e.data for e in await collect(text)] == [{"n": 1}]
+
+
+async def test_stream_events_oversized_frame_is_a_connection_error(client, mch_state):
+    async def handler(request: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await resp.prepare(request)
+        await resp.write(b'event: connected\ndata: {"status":"connected"}\n\n')
+        try:
+            await resp.write(b"event: container\n")
+            for _ in range(200):  # 200 x 64 KiB, no blank line
+                await resp.write(b"data: " + b"x" * 65_000 + b"\n")
+        except ConnectionResetError:
+            pass
+        return resp
+
+    mch_state.on("GET", "/api/events/stream", handler)
+    seen = []
+    with pytest.raises(McHarborConnectionError) as exc:
+        async for event in client.stream_events("e1"):
+            seen.append(event.event)
+    assert seen == ["connected"]
+    assert "mch_secret" not in str(exc.value)
 
 
 # ---- stream_events against the real server -----------------------------

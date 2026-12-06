@@ -43,6 +43,12 @@ SSE_BACKOFF_MAX = 300.0
 # Seconds allowed from opening the stream until the first "connected" frame.
 SSE_CONNECT_TIMEOUT = 30.0
 
+# Size caps: a hostile or broken server must not be able to grow Home Assistant's memory.
+# One SSE line or frame, and everything buffered for one pending frame.
+MAX_SSE_FRAME_BYTES = 1024 * 1024
+# One REST response body.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
 EVENT_ALERT = "mcharbor_alert"
 EVENT_APPROVAL = "mcharbor_approval"
 

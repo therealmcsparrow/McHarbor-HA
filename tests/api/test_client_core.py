@@ -233,6 +233,41 @@ async def test_refused_connection_raises_connection_error(http_session, unused_p
         await c._request("GET", "/api/about")
 
 
+async def test_oversized_body_with_content_length_is_a_connection_error(mch_state, client):
+    big = b'{"success":true,"data":"' + b"x" * (8 * 1024 * 1024) + b'"}'
+    mch_state.reply("GET", "/api/big", body=big.decode())
+    with pytest.raises(McHarborConnectionError) as exc:
+        await client._request("GET", "/api/big")
+    assert API_KEY not in str(exc.value)
+
+
+async def test_endless_chunked_body_is_cut_at_the_cap(mch_state, client):
+    sent = 0
+
+    async def endless(request: web.Request) -> web.StreamResponse:
+        nonlocal sent
+        resp = web.StreamResponse()  # chunked: no Content-Length
+        await resp.prepare(request)
+        try:
+            for _ in range(2000):  # up to 128 MiB if nobody stops us
+                await resp.write(b"x" * 65_536)
+                sent += 65_536
+        except (ConnectionResetError, ConnectionError):
+            pass
+        return resp
+
+    mch_state.on("GET", "/api/endless", endless)
+    with pytest.raises(McHarborConnectionError):
+        await client._request("GET", "/api/endless", timeout=30)
+    assert sent < 64 * 1024 * 1024
+
+
+async def test_body_under_the_cap_is_read_whole(mch_state, client):
+    payload = "y" * (2 * 1024 * 1024)
+    mch_state.reply("GET", "/api/ok", payload={"success": True, "data": payload})
+    assert await client._request("GET", "/api/ok") == payload
+
+
 def test_error_hierarchy():
     for cls in (
         McHarborConnectionError,

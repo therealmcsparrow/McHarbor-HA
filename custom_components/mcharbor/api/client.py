@@ -10,6 +10,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
+from ..const import MAX_RESPONSE_BYTES
 from .errors import (
     McHarborApiError,
     McHarborApprovalRequired,
@@ -39,6 +40,7 @@ REASON_APPROVAL_REQUIRED = "approval_required"
 
 STREAM_CONNECT_TIMEOUT = 15
 MAX_ERROR_BODY = 65536  # read at most this much of an error body on the stream
+READ_CHUNK = 65536
 ACTION_TIMEOUT = 60
 LONG_ACTION_TIMEOUT = 300
 PAGE_SIZE = 100
@@ -114,12 +116,27 @@ class McHarborClient:
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as resp:
                 status = resp.status
-                raw = await resp.read()
+                raw = await self._read_capped(resp)
         except (TimeoutError, aiohttp.ClientError) as err:
             raise self._transport_error(err) from None
 
         body = self._decode(raw)
         return self._unwrap(status, body)
+
+    @staticmethod
+    async def _read_capped(resp: aiohttp.ClientResponse) -> bytes:
+        """Read a body, stopping with a connection error once it passes the size cap."""
+        too_large = McHarborConnectionError("response too large")
+        if resp.content_length is not None and resp.content_length > MAX_RESPONSE_BYTES:
+            raise too_large
+        chunks: list[bytes] = []
+        size = 0
+        async for chunk in resp.content.iter_chunked(READ_CHUNK):
+            size += len(chunk)
+            if size > MAX_RESPONSE_BYTES:
+                raise too_large
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     async def stream_events(self, env_id: str) -> AsyncIterator[SseEvent]:
         """Yield Docker events for an environment until the server closes the stream.
