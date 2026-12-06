@@ -99,6 +99,9 @@ class StackControl(McHarborEntity):
         return super().available and stack is not None and not stack.protected
 
     async def _run(self, action: Literal["up", "stop", "restart"], verb: str) -> None:
+        stack = self._stack
+        if stack is None or stack.protected:
+            raise action_failed()
         data: McHarborData = self.coordinator.config_entry.runtime_data
         env_id = self.coordinator.env_id
         name = self._stack_name
@@ -142,7 +145,7 @@ class ContainerControl(McHarborEntity):
 
     async def _run(self, action: Literal["start", "stop", "restart"], verb: str) -> None:
         container = self._container
-        if container is None:
+        if container is None or container.protected:
             raise action_failed()
         data: McHarborData = self.coordinator.config_entry.runtime_data
         env_id = self.coordinator.env_id

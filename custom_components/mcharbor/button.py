@@ -12,7 +12,7 @@ from .actions import PERM_CONTAINERS, PERM_STACKS, ContainerControl, StackContro
 from .coordinator import EnvironmentCoordinator
 from .entity import track_new_objects
 
-PARALLEL_UPDATES = 1
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(

@@ -38,11 +38,6 @@ MANAGE = Permissions(
     ),
     wildcard=False,
 )
-ENV_MANAGE = Permissions(
-    permissions=frozenset({"environments.view", "containers.view", "stacks.view", "events.view"}),
-    wildcard=False,
-    environments={"1": frozenset({"stacks.manage", "containers.manage"})},
-)
 HOLD = ApprovalHold(
     approval_id="appr-1", category="stack", required_approvers=1,
     expires_at=datetime(2030, 1, 1, tzinfo=UTC),
@@ -268,3 +263,54 @@ async def test_container_action_without_stack_skips_stacks_refresh(hass):
     await _call(hass, "switch", "turn_on", "switch.plex_running")
     coordinator.async_request_refresh.assert_awaited_once()
     coordinator.async_request_stacks_refresh.assert_not_awaited()
+
+
+async def test_protected_after_refresh_refuses_actions(hass):
+    entry, client = await _setup(hass, enable_plex=True)
+    coordinator = entry.runtime_data.environments["1"]
+    data = coordinator.data
+    # Protected between the last availability check and the call.
+    coordinator.data = replace(
+        data,
+        stacks={"media": replace(data.stacks["media"], protected=True)},
+        containers={"plex": replace(data.containers["plex"], protected=True)},
+    )
+    components = hass.data["entity_components"]
+    sw, bt = components["switch"], components["button"]
+    for call in (
+        sw.get_entity("switch.media_running").async_turn_on(),
+        sw.get_entity("switch.media_running").async_turn_off(),
+        sw.get_entity("switch.plex_running").async_turn_on(),
+        sw.get_entity("switch.plex_running").async_turn_off(),
+        bt.get_entity("button.media_restart").async_press(),
+        bt.get_entity("button.plex_restart").async_press(),
+    ):
+        with pytest.raises(HomeAssistantError) as exc:
+            await call
+        assert exc.value.translation_key == "action_failed"
+    assert client.stack_action.await_count == 0
+    assert client.container_action.await_count == 0
+
+
+async def test_protected_after_real_refresh_makes_entities_unavailable(hass):
+    entry, client = await _setup(hass)
+    client.get_stacks.return_value = [replace(stack(), protected=True)]
+    await entry.runtime_data.environments["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.media_running").state == "unavailable"
+    assert hass.states.get("button.media_restart").state == "unavailable"
+
+
+async def test_stack_gone_at_call_time_raises_without_api_call(hass):
+    entry, client = await _setup(hass)
+    coordinator = entry.runtime_data.environments["1"]
+    coordinator.data = replace(coordinator.data, stacks={})
+    components = hass.data["entity_components"]
+    for call in (
+        components["switch"].get_entity("switch.media_running").async_turn_off(),
+        components["button"].get_entity("button.media_restart").async_press(),
+    ):
+        with pytest.raises(HomeAssistantError) as exc:
+            await call
+        assert exc.value.translation_key == "action_failed"
+    client.stack_action.assert_not_awaited()
