@@ -9,6 +9,10 @@ DOMAIN = "mcharbor"
 # Oldest McHarbor server version the integration supports.
 MIN_MCHARBOR_VERSION = (2026, 11, 0)
 
+USER_AGENT = "HomeAssistant-McHarbor"
+
+CONF_URL = "url"
+CONF_API_KEY = "api_key"
 CONF_VERIFY_SSL = "verify_ssl"
 CONF_ENVIRONMENTS = "environments"
 CONF_UPDATE_INTERVAL_HOURS = "update_interval_hours"
