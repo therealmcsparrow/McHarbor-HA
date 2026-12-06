@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to McHarbor",
-        "description": "In McHarbor, create an API key named \"Home Assistant\" with these permissions: {required}. Give it nothing more.",
+        "description": "In McHarbor, create an API key named \"Home Assistant\" with these permissions: {required}. Warning: containers.manage and stacks.manage also allow exec, creating containers and compose edits in McHarbor. A key with only the view permissions is enough for monitoring.",
         "data": {
           "url": "McHarbor URL",
           "api_key": "API key",
@@ -23,7 +23,7 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate McHarbor",
-        "description": "The API key for {url} was rejected. Enter a new key with these permissions: {required}.",
+        "description": "The API key for {url} was rejected. Enter a new key with these permissions: {required}. Warning: containers.manage and stacks.manage also allow exec, creating containers and compose edits in McHarbor. A key with only the view permissions is enough for monitoring.",
         "data": {
           "api_key": "API key"
         }

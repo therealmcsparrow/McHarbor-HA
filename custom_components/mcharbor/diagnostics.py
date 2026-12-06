@@ -31,7 +31,10 @@ _V6 = rf"(?:[0-9A-Fa-f]{{0,4}}:){{2,7}}(?:{_V4}(?![0-9])|[0-9A-Fa-f]{{0,4}})"
 # Candidates only; each one is validated below, so versions ("0.14.2", "2026.11.0") and
 # timestamps ("10:00:00") stay untouched. The IPv4 branch has no word-boundary
 # requirement on its left, so "host:10.0.0.5" and "cafe:10.0.0.5" are found.
-_ADDRESS = re.compile(rf"(?P<v6>{_V6})|(?P<v4>(?<![0-9.]){_V4}(?![0-9]|\.[0-9]))")
+_V4_TAIL = rf"(?<![0-9.]){_V4}(?![0-9]|\.[0-9])"
+_ADDRESS = re.compile(rf"(?P<v6>{_V6})|(?P<v4>{_V4_TAIL})")
+# Same IPv4 branch alone, for a v6 candidate that turned out to be labels plus an IPv4.
+_V4_ONLY = re.compile(rf"(?P<v4>{_V4_TAIL})")
 
 
 def _octet(part: str) -> int:
@@ -83,7 +86,9 @@ def _replace_candidate(match: re.Match[str]) -> str:
             break
         if _is_v6(head):
             return f"{lead}{REDACTED}:{text[len(head) + 1 :]}"
-    return original
+    # Not an IPv6 address: "a:b:10.0.0.5" is labels followed by an IPv4. The candidate is
+    # at most a few dozen characters, so this search stays constant-cost per candidate.
+    return _V4_ONLY.sub(_replace_candidate, original)
 
 
 def redact_strings(text: str) -> str:

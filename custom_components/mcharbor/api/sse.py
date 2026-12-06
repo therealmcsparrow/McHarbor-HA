@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 
-from ..const import MAX_SSE_FRAME_BYTES
+from .limits import MAX_SSE_FRAME_BYTES
 
 DEFAULT_EVENT = "message"
 

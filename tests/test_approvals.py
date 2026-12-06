@@ -461,6 +461,17 @@ async def test_resume_with_nothing_stored_asks_nothing(hass):
     await hass.async_block_till_done()
     assert entry.runtime_data.approvals.tracked_count == 0
     assert NID not in async_get_persistent_notifications(hass)
+    # Nothing stored: the server is not even asked.
+    client.get_my_approvals.assert_not_called()
+
+
+async def test_removing_the_entry_deletes_the_approval_store(hass, hass_storage):
+    entry, client = await _setup(hass, hass_storage=hass_storage)
+    await _hold_action(hass, client)
+    assert _key(entry) in hass_storage
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _key(entry) not in hass_storage
 
 
 async def test_track_persists_id_and_terminal_state_removes_it(hass, freezer, hass_storage):

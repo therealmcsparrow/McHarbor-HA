@@ -10,7 +10,6 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
-from ..const import MAX_RESPONSE_BYTES
 from .errors import (
     McHarborApiError,
     McHarborApprovalRequired,
@@ -18,6 +17,7 @@ from .errors import (
     McHarborConnectionError,
     McHarborPermissionError,
 )
+from .limits import MAX_RESPONSE_BYTES
 from .models import (
     About,
     AlertEvent,

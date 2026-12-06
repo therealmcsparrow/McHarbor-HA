@@ -59,6 +59,15 @@ _WHITESPACE = re.compile(r"\s+")
 
 STORAGE_VERSION = 1
 
+
+def _approval_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, list[str]]]:
+    return Store(hass, STORAGE_VERSION, f"{DOMAIN}_approvals_{entry_id}")
+
+
+async def async_remove_approval_store(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:
+    """Delete the stored approval ids of a removed entry."""
+    await _approval_store(hass, entry.entry_id).async_remove()
+
 # The only routes the integration itself calls (see api/client.py). A held request is
 # replayed with `execute` only when it is exactly one of these; anything else
 # (down, prune, exec, file writes, ...) is left for the user to run in McHarbor.
@@ -119,9 +128,7 @@ class ApprovalTracker:
         self._finished: set[str] = set()
         self._stopped = False
         # Ids of approvals Home Assistant itself requested. Only these are ever resumed.
-        self._store: Store[dict[str, list[str]]] = Store(
-            hass, STORAGE_VERSION, f"{DOMAIN}_approvals_{entry.entry_id}"
-        )
+        self._store = _approval_store(hass, entry.entry_id)
         self._owned: set[str] = set()
         self._removed: set[str] = set()
         self._loaded = False

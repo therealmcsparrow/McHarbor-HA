@@ -137,6 +137,15 @@ def test_redact_strings(value, expected):
         ("::1", REDACTED),
         ("::ffff:010.0.0.5", REDACTED),
         ("1:2:3:4:5:6:7:8:80", f"{REDACTED}:80"),
+        # I-2: an IPv4 that ends a colon chain of hex-only groups
+        ("a:b:10.0.0.5", f"a:b:{REDACTED}"),
+        ("dead:beef:10.0.0.5", f"dead:beef:{REDACTED}"),
+        ("12:30:10.0.0.5", f"12:30:{REDACTED}"),
+        ("abc:def:192.168.1.1", f"abc:def:{REDACTED}"),
+        ("1:2:3:4:5:6:7:8:10.0.0.5", f"{REDACTED}:{REDACTED}"),
+        ("seen a:b:10.0.0.5 twice", f"seen a:b:{REDACTED} twice"),
+        ("a:b:2026.11.0", "a:b:2026.11.0"),
+        ("12:30:0.14.2", "12:30:0.14.2"),
         # credentials end at the last "@" of the authority
         ("https://u:p@ss@host", "https://host"),
         ("https://u:p@ss@host/x", "https://host/x"),

@@ -16,7 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
-from .approvals import ApprovalTracker
+from .approvals import ApprovalTracker, async_remove_approval_store
 from .config_flow import (
     CannotConnect,
     InvalidAuth,
@@ -275,5 +275,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:
-    """Drop the repair issues of a removed entry."""
+    """Drop the repair issues and the approval id store of a removed entry."""
     _delete_issues(hass, entry)
+    await async_remove_approval_store(hass, entry)
