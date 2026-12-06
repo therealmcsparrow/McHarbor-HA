@@ -14,9 +14,11 @@ from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import McHarborConfigEntry
-from .api.models import Container, Stack
+from .alerts import AlertsCoordinator
+from .api.models import AlertEvent, Container, Stack
 from .coordinator import EnvironmentCoordinator
 from .entity import McHarborEntity, environment_device, track_new_objects
 
@@ -49,6 +51,16 @@ async def async_setup_entry(
                 )
             ]
         )
+        if data.alerts is not None:
+            async_add_entities(
+                [
+                    FiringAlertsSensor(
+                        data.alerts,
+                        environment_device(data, data.environment_info[env_id]),
+                        env_id,
+                    )
+                ]
+            )
         entry.async_on_unload(
             _track_environment(hass, entry, env_id, coordinator, async_add_entities)
         )
@@ -100,6 +112,47 @@ class ContainersRunningSensor(McHarborEntity, SensorEntity):
         if data is None:
             return None
         return sum(1 for c in data.containers.values() if c.state == "running")
+
+
+class FiringAlertsSensor(CoordinatorEntity[AlertsCoordinator], SensorEntity):
+    """Number of firing alerts of one environment (instance-level alerts count nowhere)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "firing_alerts"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: AlertsCoordinator, device: DeviceInfo, env_id: str) -> None:
+        super().__init__(coordinator)
+        identifier = next(iter(device["identifiers"]))[1]
+        self._attr_device_info = device
+        self._attr_unique_id = f"{identifier}_firing_alerts"
+        self._env_id = env_id
+
+    def _mine(self) -> list[AlertEvent]:
+        data = self.coordinator.data or {}
+        return [a for a in data.values() if a.environment_id == self._env_id]
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data is not None
+
+    @property
+    def native_value(self) -> int:
+        return len(self._mine())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "alerts": [
+                {
+                    "name": a.alert_name,
+                    "severity": a.severity,
+                    "subject": a.subject_name,
+                    "message": a.message,
+                }
+                for a in self._mine()
+            ]
+        }
 
 
 class StackStatusSensor(McHarborEntity, SensorEntity):

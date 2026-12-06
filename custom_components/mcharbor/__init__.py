@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -14,6 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker
@@ -72,8 +72,7 @@ class McHarborData:
     environment_info: dict[str, Environment] = field(default_factory=dict)
     listeners: list[EventListener] = field(default_factory=list)
     updates: dict[str, UpdateCoordinator] = field(default_factory=dict)
-    # Task 13 tightens this type.
-    alerts: Any | None = None
+    alerts: AlertsCoordinator | None = None
     # Built in async_setup_entry once this object exists (the tracker needs it).
     approvals: ApprovalTracker = field(init=False)
 
@@ -190,6 +189,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             for env_id, coordinator in coordinators.items()
         },
     )
+    if result.permissions.has("alerts.view"):
+        data.alerts = AlertsCoordinator(
+            hass, entry, client, {e: i.name or e for e, i in data.environment_info.items()}
+        )
     data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
@@ -202,6 +205,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
                 _LOGGER.warning(
                     "Environment %s is not ready (%s), will retry", env_id, type(err).__name__
                 )
+
+        if data.alerts is not None:
+            # Never fails setup: a failed refresh leaves the alerts unavailable and retries.
+            await data.alerts.async_refresh()
 
         # Devices the entities hang off must exist before the platforms add children.
         device_registry = dr.async_get(hass)
@@ -241,7 +248,10 @@ async def _async_cleanup(data: McHarborData) -> None:
         await data.approvals.stop()
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Stopping approval tracking failed (%s)", type(err).__name__)
-    for coordinator in (*data.updates.values(), *data.environments.values()):
+    coordinators = [*data.updates.values(), *data.environments.values()]
+    if data.alerts is not None:
+        coordinators.append(data.alerts)
+    for coordinator in coordinators:
         try:
             await coordinator.async_shutdown()
         except Exception as err:  # noqa: BLE001

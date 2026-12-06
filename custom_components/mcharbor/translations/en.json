@@ -64,6 +64,7 @@
     },
     "sensor": {
       "containers_running": { "name": "Containers running" },
+      "firing_alerts": { "name": "Firing alerts" },
       "status": {
         "name": "Status",
         "state": {
