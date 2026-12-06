@@ -1,5 +1,6 @@
 """Tests for the per-environment coordinator."""
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
@@ -411,4 +412,115 @@ async def test_stacks_refetch_tolerates_permission_error(hass, freezer):
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
     assert coord.data is data
+    await coord.async_shutdown()
+
+
+async def _tick(hass, freezer, seconds):
+    freezer.tick(timedelta(seconds=seconds))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_listener_path_does_not_starve_resync(hass, freezer):
+    """The listener patches, then requests a stacks refetch, on every event (R-1)."""
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    coord.set_stream_connected(True)
+    coord.async_add_listener(lambda: None)
+    base = client.get_environments.await_count
+    for i in range(12):  # one event a minute for 12 minutes, more than RESYNC_INTERVAL
+        coord.apply_container_event(_event("stop" if i % 2 == 0 else "start"))
+        await coord.async_request_stacks_refresh()
+        await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+        await _tick(hass, freezer, 60 - STACKS_REFETCH_DEBOUNCE - 0.5)
+    assert client.get_stacks.await_count > 5  # the refetches really ran
+    assert client.get_environments.await_count - base >= 2
+    await coord.async_shutdown()
+
+
+async def test_stacks_refetch_does_not_revive_failed_env(hass, freezer):
+    """A refetch must not mark an environment with a failed refresh as available (R-2)."""
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    client.get_containers.side_effect = McHarborConnectionError("x")
+    await coord.async_refresh()
+    assert not coord.last_update_success
+    client.get_stacks.reset_mock()
+    await coord.async_request_stacks_refresh()
+    await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+    assert not coord.last_update_success
+    client.get_stacks.assert_not_awaited()
+    await coord.async_shutdown()
+
+
+async def test_stacks_refetch_updates_stacks_when_healthy(hass, freezer):
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    client.get_stacks.return_value = [_stack(status="exited")]
+    await coord.async_request_stacks_refresh()
+    await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+    assert coord.data.stacks["media"].status == "exited"
+    assert coord.last_update_success
+    await coord.async_shutdown()
+
+
+async def test_event_during_full_refresh_is_not_lost(hass, freezer):
+    """A patch applied while a full refresh is in flight survives it (R-3)."""
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    stacks = client.get_stacks.return_value
+
+    async def slow_stacks(env_id):
+        entered.set()
+        await gate.wait()
+        return stacks
+
+    client.get_stacks.side_effect = slow_stacks
+    task = hass.async_create_task(coord.async_refresh())
+    await entered.wait()
+    coord.apply_container_event(_event("stop"))  # the in-flight fetch saw "running"
+    gate.set()
+    await task
+    assert coord.data.containers["web"].state == "running"  # stale list assigned
+    # The correction is one debounced follow-up refresh, which reads the server again.
+    client.get_stacks.side_effect = None
+    client.get_containers.return_value = [
+        _container("c1", "web", state="exited"),
+        _container("c2", "db"),
+    ]
+    await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+    assert coord.data.containers["web"].state == "exited"
+    await coord.async_shutdown()
+
+
+async def test_follow_up_refresh_is_single_not_a_loop(hass, freezer):
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    stacks = client.get_stacks.return_value
+
+    async def slow_stacks(env_id):
+        entered.set()
+        await gate.wait()
+        return stacks
+
+    client.get_stacks.side_effect = slow_stacks
+    task = hass.async_create_task(coord.async_refresh())
+    await entered.wait()
+    coord.apply_container_event(_event("stop"))
+    gate.set()
+    await task
+    client.get_stacks.side_effect = None
+    base = client.get_environments.await_count
+    await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+    await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
+    assert client.get_environments.await_count == base + 1
     await coord.async_shutdown()

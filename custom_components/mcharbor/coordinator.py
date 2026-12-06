@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from collections.abc import Callable
@@ -31,6 +32,7 @@ from .const import (
     RESYNC_INTERVAL,
     STACKS_REFETCH_DEBOUNCE,
     UPDATE_CHECK_DEBOUNCE,
+    UPDATE_RETRY_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,6 +81,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
         self.stream_connected = False
         self._stats_consumers = 0
         self._stacks_failing = False
+        self._event_count = 0
         self._stacks_debouncer = Debouncer(
             hass,
             _LOGGER,
@@ -119,6 +122,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
     # ---- polling --------------------------------------------------------
 
     async def _async_update_data(self) -> EnvironmentData:
+        events_before = self._event_count
         try:
             environments = await self.client.get_environments()
             environment = next((e for e in environments if e.id == self.env_id), None)
@@ -144,6 +148,10 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             raise ConfigEntryAuthFailed("API key rejected") from err
         except (McHarborConnectionError, McHarborApiError, McHarborPermissionError) as err:
             raise UpdateFailed(f"update failed: {type(err).__name__}") from None
+        if self._event_count != events_before:
+            # A container event was patched into the data this refresh is about to
+            # replace; one debounced follow-up refresh (never a loop) restores it.
+            self._track_refresh()
         return EnvironmentData(
             environment=environment,
             containers=by_name,
@@ -205,6 +213,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
 
         # Not async_set_updated_data: that re-arms the refresh timer, so a busy
         # event stream would starve the periodic resync and stats refresh.
+        self._event_count += 1
         self.data = replace(data, containers=containers, stacks=stacks)
         self.async_update_listeners()
 
@@ -228,6 +237,8 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
         await self._stacks_debouncer.async_call()
 
     async def _async_refetch_stacks(self) -> None:
+        if self.data is None or not self.last_update_success:
+            return  # a failed environment stays failed until a full refresh succeeds
         try:
             stacks = await self.client.get_stacks(self.env_id)
         except McHarborAuthError:
@@ -237,9 +248,12 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             self._log_stacks_failure("refetch", err)
             return
         self._stacks_failing = False
-        if self.data is None:
+        if self.data is None or not self.last_update_success:
             return
-        self.async_set_updated_data(replace(self.data, stacks={s.name: s for s in stacks}))
+        # Not async_set_updated_data: it re-arms the refresh timer and would mark a
+        # failed environment as available again.
+        self.data = replace(self.data, stacks={s.name: s for s in stacks})
+        self.async_update_listeners()
 
     def _log_stacks_failure(self, what: str, err: Exception) -> None:
         """Warn when stacks start failing, debug while they keep failing."""
@@ -297,6 +311,25 @@ class UpdateCoordinator(DataUpdateCoordinator[UpdateData]):
         self.env_id = env.env_id
         self._stacks: set[str] = set()
         self._containers: set[str] = set()
+        self._configured_interval = timedelta(hours=interval_hours)
+        self._env_ok = env.last_update_success
+        self._unsub_env = env.async_add_listener(self._on_env_update)
+
+    def _on_env_update(self) -> None:
+        """When the environment goes from failed to OK, retry a failed check now."""
+        ok = self.env.last_update_success
+        recovered = ok and not self._env_ok
+        self._env_ok = ok
+        if recovered and not self.last_update_success:
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_request_refresh(), f"{DOMAIN}_{self.env_id}_update_retry"
+            )
+
+    async def async_shutdown(self) -> None:
+        # The environment coordinator may already be shut down, which drops its listeners.
+        with contextlib.suppress(KeyError):
+            self._unsub_env()
+        await super().async_shutdown()
 
     # ---- registration (called by the enabled update entities) -------------
 
@@ -345,7 +378,10 @@ class UpdateCoordinator(DataUpdateCoordinator[UpdateData]):
         except McHarborAuthError as err:
             raise ConfigEntryAuthFailed("API key rejected") from err
         except McHarborError as err:
+            # Retry soon instead of waiting out a long configured interval.
+            self.update_interval = UPDATE_RETRY_INTERVAL
             raise UpdateFailed(f"update check failed: {type(err).__name__}") from None
+        self.update_interval = self._configured_interval
         return UpdateData(
             stacks={n: i for n, i in stacks.items() if n in self._stacks},
             containers={ids[cid]: info for cid, info in by_id.items() if cid in ids},

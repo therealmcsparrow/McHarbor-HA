@@ -21,7 +21,11 @@ from custom_components.mcharbor.api.errors import (
     McHarborPermissionError,
 )
 from custom_components.mcharbor.api.models import ApprovalHold, UpdateInfo
-from custom_components.mcharbor.const import CONF_UPDATE_INTERVAL_HOURS
+from custom_components.mcharbor.const import (
+    CONF_UPDATE_INTERVAL_HOURS,
+    UPDATE_CHECK_DEBOUNCE,
+    UPDATE_RETRY_INTERVAL,
+)
 from tests._setup import container, make_client, make_entry, pre_enable, result, setup, stack
 from tests.test_switch import MANAGE
 
@@ -304,3 +308,60 @@ async def test_unload_shuts_down_update_coordinators(hass):
     coordinator = entry.runtime_data.updates["1"]
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert coordinator._shutdown_requested
+
+
+async def _tick(hass, freezer, delta):
+    freezer.tick(delta)
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_failed_check_retries_sooner_then_restores_interval(hass, freezer):
+    """After an UpdateFailed the retry interval applies until a check succeeds (R-4)."""
+    entry, client = await _setup(hass)
+    await _tick(hass, freezer, timedelta(seconds=30))
+    updates = entry.runtime_data.updates["1"]
+    configured = updates.update_interval
+    assert configured == timedelta(hours=6)
+    assert hass.states.get("update.media_update").state != STATE_UNAVAILABLE
+    client.check_stack_updates.side_effect = McHarborConnectionError("x")
+    await _check(hass, entry)
+    assert hass.states.get("update.media_update").state == STATE_UNAVAILABLE
+    assert updates.update_interval == UPDATE_RETRY_INTERVAL
+    # Server is healthy again: the retry, far before 6 h, recovers the entity.
+    client.check_stack_updates.side_effect = None
+    client.check_stack_updates.return_value = {"media": UpdateInfo(False, None, None)}
+    await _tick(hass, freezer, UPDATE_RETRY_INTERVAL + timedelta(seconds=1))
+    assert hass.states.get("update.media_update").state != STATE_UNAVAILABLE
+    assert updates.update_interval == configured
+
+
+async def test_failed_check_keeps_retry_interval_while_failing(hass, freezer):
+    entry, client = await _setup(hass)
+    updates = entry.runtime_data.updates["1"]
+    client.check_stack_updates.side_effect = McHarborConnectionError("x")
+    await _check(hass, entry)
+    await _tick(hass, freezer, UPDATE_RETRY_INTERVAL + timedelta(seconds=1))
+    assert updates.update_interval == UPDATE_RETRY_INTERVAL
+    assert not updates.last_update_success
+
+
+async def test_env_recovery_requests_update_check(hass, freezer):
+    """When the environment goes from failed to OK, the failed check is retried (R-4)."""
+    entry, client = await _setup(hass)
+    await _tick(hass, freezer, timedelta(seconds=30))
+    env = entry.runtime_data.environments["1"]
+    updates = entry.runtime_data.updates["1"]
+    client.check_stack_updates.side_effect = McHarborConnectionError("x")
+    await _check(hass, entry)
+    assert not updates.last_update_success
+    client.check_stack_updates.side_effect = None
+    client.check_stack_updates.return_value = {"media": UpdateInfo(False, None, None)}
+    client.get_containers.side_effect = McHarborConnectionError("x")
+    await env.async_refresh()
+    assert not env.last_update_success
+    client.get_containers.side_effect = None
+    await env.async_refresh()
+    assert env.last_update_success
+    await _tick(hass, freezer, timedelta(seconds=UPDATE_CHECK_DEBOUNCE + 1))
+    assert updates.last_update_success

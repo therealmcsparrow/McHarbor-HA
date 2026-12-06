@@ -29,6 +29,8 @@ DEFAULT_ALERT_NOTIFICATIONS = True
 
 RESYNC_INTERVAL = timedelta(minutes=5)
 FALLBACK_POLL_INTERVAL = timedelta(seconds=30)
+# Retry cadence for the registry update checks after a failed check (not for actions).
+UPDATE_RETRY_INTERVAL = timedelta(minutes=10)
 ALERT_POLL_INTERVAL = timedelta(seconds=60)
 APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
 
