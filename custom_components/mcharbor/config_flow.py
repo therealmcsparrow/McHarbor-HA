@@ -26,7 +26,10 @@ from homeassistant.helpers.selector import (
 
 from .api.client import McHarborClient, normalize_url
 from .api.errors import (
+    McHarborApiError,
     McHarborAuthError,
+    McHarborCertificateError,
+    McHarborConnectionError,
     McHarborError,
     McHarborPermissionError,
 )
@@ -64,6 +67,10 @@ MIN_VERSION_TEXT = ".".join(str(p) for p in MIN_MCHARBOR_VERSION)
 
 class CannotConnect(Exception):
     """The server could not be reached or answered badly."""
+
+
+class CertificateInvalid(CannotConnect):
+    """The server's certificate could not be verified."""
 
 
 class InvalidAuth(Exception):
@@ -135,7 +142,11 @@ async def validate_connection(
     except McHarborPermissionError as err:
         missing = [err.permission] if err.permission else list(REQUIRED_PERMISSIONS)
         raise MissingPermissions(missing) from None
-    except McHarborError:
+    except McHarborCertificateError:
+        _LOGGER.warning("McHarbor certificate could not be verified at %s", url)
+        raise CertificateInvalid from None
+    except McHarborError as err:
+        _LOGGER.warning("Could not connect to McHarbor at %s: %s", url, _safe_reason(err))
         raise CannotConnect from None
     return ValidationResult(
         instance_id=health.instance_id,
@@ -145,6 +156,15 @@ async def validate_connection(
         verdict=verdict,
         environments=environments,
     )
+
+
+def _safe_reason(err: McHarborError) -> str:
+    """A loggable reason built only from fields the client sets, never the message text."""
+    if isinstance(err, McHarborConnectionError) and err.reason:
+        return err.reason
+    if isinstance(err, McHarborApiError):
+        return f"McHarbor answered HTTP {err.status}"
+    return type(err).__name__
 
 
 def _user_schema(defaults: Mapping[str, Any]) -> vol.Schema:
@@ -176,6 +196,8 @@ class _ValidatingMixin:
         try:
             result = await validate_connection(hass, normalised, api_key, verify_ssl)
             return result, {}, placeholders
+        except CertificateInvalid:
+            error = "invalid_certificate"
         except CannotConnect:
             error = "cannot_connect"
         except InvalidAuth:
@@ -237,7 +259,7 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={
                 "required": ", ".join(REQUIRED_PERMISSIONS),
-                "example_url": "https://mcharbor.local:8080",
+                "example_url": "https://mcharbor.local:8705",
             }
             | placeholders,
         )

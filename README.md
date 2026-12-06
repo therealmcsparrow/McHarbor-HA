@@ -96,7 +96,7 @@ The check runs again every time Home Assistant starts. If a key on a commercial 
 
 ## Set up
 
-1. Enter the McHarbor URL, for example `https://mcharbor.local:8080`. Do not put a user name, password, query or fragment in it.
+1. Enter the McHarbor URL, for example `https://mcharbor.local:8705` (8705 is McHarbor's default HTTPS port). Do not put a user name, password, query or fragment in it.
 2. Paste the API key.
 3. Leave **Verify SSL certificate** on. Turn it off only for a self-signed certificate you trust.
 4. Choose the environments Home Assistant should follow. You must pick at least one.
@@ -248,7 +248,8 @@ Any other failure raises an error in Home Assistant. A refused permission names 
 
 | Message | What to do |
 |---|---|
-| Could not connect to McHarbor | Check the URL and that McHarbor is running. For a self-signed certificate, turn off **Verify SSL certificate**. If the server is down when Home Assistant starts, the entry retries on its own. |
+| Could not connect to McHarbor | Check the URL and port (McHarbor's default is 8705) and that McHarbor is running. Check that the Home Assistant host can reach it, for example with `curl -k https://<host>:8705/api/health` from the Home Assistant terminal. The Home Assistant log names the reason. If the server is down when Home Assistant starts, the entry retries on its own. |
+| McHarbor's certificate could not be verified | McHarbor uses a self-signed certificate by default. Turn off **Verify SSL certificate**, or give McHarbor a certificate Home Assistant trusts. |
 | Enter a full URL | The URL must start with `http://` or `https://`. Remove any user name, password, query or fragment. |
 | McHarbor rejected the API key | Check that you pasted the whole key and that it was not revoked in McHarbor. |
 | McHarbor is too old | Update McHarbor. See [Supported versions](#supported-versions). |
@@ -256,6 +257,76 @@ Any other failure raises an error in Home Assistant. A refused permission names 
 | The API key is too broad | Create a narrower key. See [Key scope](#key-scope-commercial-and-homelab-installs). |
 | This API key cannot see any environment | Give the key access to at least one environment. |
 | The URL or key belongs to a different McHarbor instance | You are reauthenticating or reconfiguring with a URL or key from another instance. Use the original one. |
+
+### Home Assistant and McHarbor on the same host (macvlan)
+
+If Home Assistant runs in Docker on a macvlan network on the same machine as McHarbor, Home Assistant cannot reach McHarbor, even though every other machine can. Docker blocks traffic between a host and its own macvlan containers. Setup then fails with "Could not connect", and `curl -k https://<mcharbor-host>:8705/api/health` from the Home Assistant terminal times out.
+
+If McHarbor runs in Docker, the fix is to connect the McHarbor container to the same macvlan network. Containers on one macvlan network can reach each other, so McHarbor gets a LAN address next to Home Assistant. The web interface and the agents keep working on the old address.
+
+**In McHarbor (GUI)**
+
+1. Open **Networks** and choose the macvlan network that Home Assistant uses.
+2. Under **Connected Containers**, choose **Connect**, select the McHarbor container, and choose **Connect** again. The container is not restarted.
+3. Read McHarbor's new address in the **IPv4 Address** column.
+4. In Home Assistant, set up the integration with `https://<that address>:8705`.
+
+The GUI does not set a fixed address, and the connection is lost when the McHarbor container is recreated, for example by an update. For a lasting setup, use the compose file below.
+
+**In the compose file (YAML)**
+
+Pick a free LAN address outside your DHCP range, for example `10.35.35.251`. Add the macvlan network to the McHarbor service, keep the networks it already has, and recreate the container with `docker compose up -d`:
+
+```yaml
+services:
+  mcharbor:
+    networks:
+      default: {}
+      lan:
+        ipv4_address: 10.35.35.251
+
+networks:
+  lan:
+    external: true
+    name: <macvlan-network>
+```
+
+`docker network ls --filter driver=macvlan` lists the macvlan network names. If the service already lists networks, add `lan` next to them instead of `default`. Without compose, `docker network connect --ip 10.35.35.251 <macvlan-network> <mcharbor-container>` does the same until the container is recreated.
+
+Check from the Home Assistant terminal with `curl -k https://10.35.35.251:8705/api/health`, then set up the integration with `https://10.35.35.251:8705`.
+
+McHarbor is now also reachable from the whole LAN at the new address, as it already is at the host's address on port 8705.
+
+**When McHarbor is installed natively (no container)**
+
+McHarbor then runs on the host itself, so there is no container to connect. Instead, give the host a small macvlan interface (a "shim") on the same network. The host and Home Assistant can talk through it. A native install listens on port 8705 on all host addresses, so McHarbor is reachable at the shim's address.
+
+You need the macvlan network's parent interface (`docker network inspect <macvlan-network> -f '{{.Options.parent}}'`, below `eth0`), a free LAN address for the shim outside your DHCP range (below `10.35.35.250`), and Home Assistant's address (below `10.35.35.1`).
+
+Save this as `/etc/systemd/system/mcharbor-shim.service`:
+
+```ini
+[Unit]
+Description=macvlan shim so the host can reach its macvlan containers
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/sbin/ip link add mcharbor-shim link eth0 type macvlan mode bridge
+ExecStart=/sbin/ip addr add 10.35.35.250/32 dev mcharbor-shim
+ExecStart=/sbin/ip link set mcharbor-shim up
+ExecStart=/sbin/ip route add 10.35.35.1/32 dev mcharbor-shim
+ExecStop=/sbin/ip link del mcharbor-shim
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `systemctl daemon-reload && systemctl enable --now mcharbor-shim`. Check from the Home Assistant terminal with `curl -k https://10.35.35.250:8705/api/health`, then set up the integration with `https://10.35.35.250:8705`.
+
+The shim also works when McHarbor runs in Docker with its port published, if you prefer not to change McHarbor's networks. Another way out is to run Home Assistant with `network_mode: host`. Home Assistant then uses the host's address, so anything that points at its old address must change.
 
 ### The key stops working
 

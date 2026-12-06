@@ -38,7 +38,8 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not connect to McHarbor. Check the URL and that the server is running.",
+      "cannot_connect": "Could not connect to McHarbor. Check the URL and port, that the server is running, and that Home Assistant can reach it. The Home Assistant log has the reason.",
+      "invalid_certificate": "McHarbor's certificate could not be verified. For a self-signed certificate, turn off Verify SSL certificate.",
       "invalid_auth": "McHarbor rejected the API key.",
       "invalid_url": "Enter a full URL that starts with http:// or https:// and has no user name, password, query or fragment.",
       "unsupported_version": "McHarbor {version} is too old. Version {minimum} or newer is required.",

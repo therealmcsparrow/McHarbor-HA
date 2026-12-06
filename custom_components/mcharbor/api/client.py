@@ -14,6 +14,7 @@ from .errors import (
     McHarborApiError,
     McHarborApprovalRequired,
     McHarborAuthError,
+    McHarborCertificateError,
     McHarborConnectionError,
     McHarborPermissionError,
 )
@@ -176,8 +177,16 @@ class McHarborClient:
     def _transport_error(err: Exception) -> McHarborConnectionError:
         """Map a transport failure to our error; its own text may hold request details."""
         if isinstance(err, TimeoutError):
-            return McHarborConnectionError("request timed out")
-        return McHarborConnectionError(f"cannot connect: {type(err).__name__}")
+            return McHarborConnectionError("request timed out", reason="timed out")
+        if isinstance(err, aiohttp.ClientConnectorCertificateError):
+            return McHarborCertificateError(
+                "certificate could not be verified", reason="certificate not trusted"
+            )
+        reason = type(err).__name__
+        os_error = getattr(err, "os_error", None)  # ClientConnectorError: refused, no route, DNS
+        if isinstance(os_error, OSError) and os_error.strerror:
+            reason = f"{reason}: {os_error.strerror}"
+        return McHarborConnectionError(f"cannot connect: {reason}", reason=reason)
 
     @staticmethod
     def _dicts(data: Any) -> list[dict[str, Any]]:
