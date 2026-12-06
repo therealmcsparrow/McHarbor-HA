@@ -258,6 +258,45 @@ Any other failure raises an error in Home Assistant. A refused permission names 
 | This API key cannot see any environment | Give the key access to at least one environment. |
 | The URL or key belongs to a different McHarbor instance | You are reauthenticating or reconfiguring with a URL or key from another instance. Use the original one. |
 
+### Home Assistant and McHarbor on the same host (macvlan)
+
+If Home Assistant runs in Docker on a macvlan network on the same machine as McHarbor, Home Assistant cannot reach McHarbor, even though every other machine can. Docker blocks traffic between a host and its own macvlan containers. Setup then fails with "Could not connect", and `curl -k https://<mcharbor-host>:8705/api/health` from the Home Assistant terminal times out.
+
+The fix is to connect the McHarbor container to the same macvlan network. Containers on one macvlan network can reach each other, so McHarbor gets a LAN address next to Home Assistant. The web interface and the agents keep working on the old address.
+
+**In McHarbor (GUI)**
+
+1. Open **Networks** and choose the macvlan network that Home Assistant uses.
+2. Under **Connected Containers**, choose **Connect**, select the McHarbor container, and choose **Connect** again. The container is not restarted.
+3. Read McHarbor's new address in the **IPv4 Address** column.
+4. In Home Assistant, set up the integration with `https://<that address>:8705`.
+
+The GUI does not set a fixed address, and the connection is lost when the McHarbor container is recreated, for example by an update. For a lasting setup, use the compose file below.
+
+**In the compose file (YAML)**
+
+Pick a free LAN address outside your DHCP range, for example `10.35.35.251`. Add the macvlan network to the McHarbor service, keep the networks it already has, and recreate the container with `docker compose up -d`:
+
+```yaml
+services:
+  mcharbor:
+    networks:
+      default: {}
+      lan:
+        ipv4_address: 10.35.35.251
+
+networks:
+  lan:
+    external: true
+    name: <macvlan-network>
+```
+
+`docker network ls --filter driver=macvlan` lists the macvlan network names. If the service already lists networks, add `lan` next to them instead of `default`. Without compose, `docker network connect --ip 10.35.35.251 <macvlan-network> <mcharbor-container>` does the same until the container is recreated.
+
+Check from the Home Assistant terminal with `curl -k https://10.35.35.251:8705/api/health`, then set up the integration with `https://10.35.35.251:8705`.
+
+McHarbor is now also reachable from the whole LAN at the new address, as it already is at the host's address on port 8705.
+
 ### The key stops working
 
 If McHarbor rejects the key after setup, Home Assistant starts a reauthentication. Open **Settings > Devices & services**, choose **Reauthenticate** on McHarbor, and enter a new key. This happens when you revoke or delete the key.
