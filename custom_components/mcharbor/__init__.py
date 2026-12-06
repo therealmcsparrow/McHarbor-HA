@@ -30,12 +30,15 @@ from .const import (
     ALLOWED_PERMISSIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
+    CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
+    DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    MIN_UPDATE_INTERVAL_HOURS,
     USER_AGENT,
 )
-from .coordinator import EnvironmentCoordinator
+from .coordinator import EnvironmentCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
 from .live import EventListener
 from .policy import Verdict
@@ -47,6 +50,7 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.UPDATE,
 ]
 
 ISSUE_KEY_TOO_BROAD = "key_too_broad"
@@ -67,8 +71,8 @@ class McHarborData:
     # coordinator has no data yet.
     environment_info: dict[str, Environment] = field(default_factory=dict)
     listeners: list[EventListener] = field(default_factory=list)
-    # Tasks 11 and 13 tighten these two types.
-    updates: dict[str, Any] = field(default_factory=dict)
+    updates: dict[str, UpdateCoordinator] = field(default_factory=dict)
+    # Task 13 tightens this type.
     alerts: Any | None = None
     approvals: ApprovalTracker = field(default_factory=ApprovalTracker)
 
@@ -93,6 +97,13 @@ def _extra_permissions(perms: Permissions) -> str:
     if len(text) > _MAX_PLACEHOLDER_LEN:
         text = text[: _MAX_PLACEHOLDER_LEN - 1] + "…"
     return text
+
+
+def _update_interval_hours(entry: ConfigEntry) -> int:
+    value = entry.options.get(CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return DEFAULT_UPDATE_INTERVAL_HOURS
+    return max(MIN_UPDATE_INTERVAL_HOURS, int(value))
 
 
 def _delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -164,6 +175,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             continue
         coordinators[env_id] = EnvironmentCoordinator(hass, entry, client, environment)
 
+    interval_hours = _update_interval_hours(entry)
     data = McHarborData(
         client=client,
         instance_id=result.instance_id,
@@ -171,6 +183,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         permissions=result.permissions,
         environments=coordinators,
         environment_info={env_id: listed[env_id] for env_id in coordinators},
+        # Checks start when update entities register (in the background), not here.
+        updates={
+            env_id: UpdateCoordinator(hass, entry, client, coordinator, interval_hours)
+            for env_id, coordinator in coordinators.items()
+        },
     )
     entry.runtime_data = data
 
@@ -214,7 +231,7 @@ async def _async_cleanup(data: McHarborData) -> None:
             await listener.stop()
         except Exception as err:  # noqa: BLE001 - keep cleaning up
             _LOGGER.warning("Stopping an event listener failed (%s)", type(err).__name__)
-    for coordinator in data.environments.values():
+    for coordinator in (*data.updates.values(), *data.environments.values()):
         try:
             await coordinator.async_shutdown()
         except Exception as err:  # noqa: BLE001

@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -18,9 +19,10 @@ from .api.errors import (
     McHarborApiError,
     McHarborAuthError,
     McHarborConnectionError,
+    McHarborError,
     McHarborPermissionError,
 )
-from .api.models import Container, ContainerStats, Environment, Stack
+from .api.models import Container, ContainerStats, Environment, Stack, UpdateInfo
 from .api.sse import SseEvent
 from .api.status import COMPOSE_PROJECT_LABEL, derive_stack_status
 from .const import (
@@ -28,6 +30,7 @@ from .const import (
     FALLBACK_POLL_INTERVAL,
     RESYNC_INTERVAL,
     STACKS_REFETCH_DEBOUNCE,
+    UPDATE_CHECK_DEBOUNCE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -253,3 +256,97 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
     async def async_shutdown(self) -> None:
         self._stacks_debouncer.async_shutdown()
         await super().async_shutdown()
+
+
+@dataclass
+class UpdateData:
+    """Update-check results; stacks and containers are both keyed by name."""
+
+    stacks: dict[str, UpdateInfo]
+    containers: dict[str, UpdateInfo]
+
+
+class UpdateCoordinator(DataUpdateCoordinator[UpdateData]):
+    """Registry update checks for the objects whose update entity is enabled.
+
+    Checks are slow and may hit registry rate limits, so only registered objects
+    are checked, and never faster than the configured interval (plus one debounced
+    check when a new entity registers).
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: McHarborClient,
+        env: EnvironmentCoordinator,
+        interval_hours: int,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN}_{env.env_id}_updates",
+            update_interval=timedelta(hours=interval_hours),
+            request_refresh_debouncer=Debouncer(
+                hass, _LOGGER, cooldown=UPDATE_CHECK_DEBOUNCE, immediate=False
+            ),
+        )
+        self.client = client
+        self.env = env
+        self.env_id = env.env_id
+        self._stacks: set[str] = set()
+        self._containers: set[str] = set()
+
+    # ---- registration (called by the enabled update entities) -------------
+
+    def register_stack(self, name: str) -> None:
+        self._register(self._stacks, name)
+
+    def unregister_stack(self, name: str) -> None:
+        self._stacks.discard(name)
+
+    def register_container(self, name: str) -> None:
+        self._register(self._containers, name)
+
+    def unregister_container(self, name: str) -> None:
+        self._containers.discard(name)
+
+    def _register(self, registered: set[str], name: str) -> None:
+        if name in registered:
+            return
+        registered.add(name)
+        # A new entity gets a value soon; setup and entity adding never wait on it.
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN}_{self.env_id}_update_check"
+        )
+
+    # ---- polling ----------------------------------------------------------
+
+    async def _async_update_data(self) -> UpdateData:
+        stack_names = sorted(self._stacks)
+        env_data = self.env.data
+        ids: dict[str, str] = {}  # current container id -> name (ids change on recreate)
+        if env_data is not None:
+            for name in sorted(self._containers):
+                if (container := env_data.containers.get(name)) is not None:
+                    ids[container.id] = name
+        try:
+            stacks = (
+                await self.client.check_stack_updates(self.env_id, stack_names)
+                if stack_names
+                else {}
+            )
+            by_id = (
+                await self.client.check_container_updates(self.env_id, list(ids))
+                if ids
+                else {}
+            )
+        except McHarborAuthError as err:
+            raise ConfigEntryAuthFailed("API key rejected") from err
+        except McHarborError as err:
+            raise UpdateFailed(f"update check failed: {type(err).__name__}") from None
+        return UpdateData(
+            stacks={n: i for n, i in stacks.items() if n in self._stacks},
+            containers={ids[cid]: info for cid, info in by_id.items() if cid in ids},
+        )

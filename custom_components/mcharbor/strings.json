@@ -94,6 +94,9 @@
     },
     "switch": {
       "running": { "name": "Running" }
+    },
+    "update": {
+      "update": { "name": "Update" }
     }
   },
   "exceptions": {

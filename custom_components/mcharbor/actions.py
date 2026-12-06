@@ -52,8 +52,8 @@ async def run_action(
     call: Callable[[], Awaitable[None]],
     permission: str | None = None,
     refresh_stacks: bool = False,
-) -> None:
-    """Run one API call.
+) -> bool:
+    """Run one API call; True when it completed, False when it was held for approval.
 
     `permission` names the permission the action needs; it is shown when the server
     does not say which one is missing. `refresh_stacks` also refetches the stacks
@@ -63,7 +63,7 @@ async def run_action(
         await call()
     except McHarborApprovalRequired as err:
         data.approvals.track(err.hold, label=label, entity_id=entity_id, coordinator=coordinator)
-        return
+        return False
     except McHarborPermissionError as err:
         _LOGGER.warning("%s was denied (%s)", label, type(err).__name__)
         raise HomeAssistantError(
@@ -77,6 +77,7 @@ async def run_action(
     await coordinator.async_request_refresh()
     if refresh_stacks:
         await coordinator.async_request_stacks_refresh()
+    return True
 
 
 class StackControl(McHarborEntity):
@@ -98,14 +99,15 @@ class StackControl(McHarborEntity):
         stack = self._stack
         return super().available and stack is not None and not stack.protected
 
-    async def _run(self, action: Literal["up", "stop", "restart"], verb: str) -> None:
+    async def _run(self, action: Literal["up", "stop", "restart", "update"], verb: str) -> bool:
+        """Run a stack action; False when it was held for approval."""
         stack = self._stack
         if stack is None or stack.protected:
             raise action_failed()
         data: McHarborData = self.coordinator.config_entry.runtime_data
         env_id = self.coordinator.env_id
         name = self._stack_name
-        await run_action(
+        return await run_action(
             self.hass,
             data,
             self.coordinator,
@@ -143,20 +145,30 @@ class ContainerControl(McHarborEntity):
         container = self._container
         return super().available and container is not None and not container.protected
 
-    async def _run(self, action: Literal["start", "stop", "restart"], verb: str) -> None:
+    async def _run(
+        self, action: Literal["start", "stop", "restart", "recreate"], verb: str
+    ) -> bool:
+        """Run a container action on its current id; False when held for approval.
+
+        "recreate" pulls the image and recreates the container (the update path).
+        """
         container = self._container
         if container is None or container.protected:
             raise action_failed()
         data: McHarborData = self.coordinator.config_entry.runtime_data
         env_id = self.coordinator.env_id
         container_id = container.id
-        await run_action(
+        if action == "recreate":
+            call = lambda: data.client.recreate_container(env_id, container_id)  # noqa: E731
+        else:
+            call = lambda: data.client.container_action(env_id, container_id, action)  # noqa: E731
+        return await run_action(
             self.hass,
             data,
             self.coordinator,
             label=f"{verb} container {self._container_name}",
             entity_id=self.entity_id,
-            call=lambda: data.client.container_action(env_id, container_id, action),
+            call=call,
             permission=PERM_CONTAINERS,
             refresh_stacks=container.stack_name is not None,
         )

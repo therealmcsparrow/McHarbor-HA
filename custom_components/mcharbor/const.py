@@ -33,6 +33,8 @@ ALERT_POLL_INTERVAL = timedelta(seconds=60)
 APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
 
 STACKS_REFETCH_DEBOUNCE = 2.0
+# Entities registering for update checks arrive in a burst; one check serves them all.
+UPDATE_CHECK_DEBOUNCE = 5.0
 
 SSE_BACKOFF_MIN = 2.0
 SSE_BACKOFF_MAX = 300.0
