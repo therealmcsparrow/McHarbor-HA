@@ -283,3 +283,22 @@ async def test_path_segments_are_quoted(mch_state, client, name, raw):
     await client._request("POST", path)
     (seen,) = mch_state.seen
     assert seen.raw_path == raw
+
+
+async def test_client_sends_integration_user_agent_with_manifest_version(
+    mch_state, http_session, mch_url
+):
+    import json
+    from pathlib import Path
+
+    from custom_components.mcharbor.const import USER_AGENT as INTEGRATION_UA
+
+    manifest = Path(__file__).parents[2] / "custom_components" / "mcharbor" / "manifest.json"
+    version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    assert INTEGRATION_UA == f"HomeAssistant-McHarbor/{version}"
+
+    c = McHarborClient(http_session, mch_url, API_KEY, user_agent=INTEGRATION_UA)
+    mch_state.reply("GET", "/api/about", payload={"success": True, "data": {}})
+    await c._request("GET", "/api/about")
+    (seen,) = mch_state.seen
+    assert seen.headers["User-Agent"] == INTEGRATION_UA

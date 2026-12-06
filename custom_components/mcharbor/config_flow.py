@@ -51,6 +51,14 @@ from .policy import Verdict, key_scope_verdict, missing_required, version_suppor
 
 _LOGGER = logging.getLogger(__name__)
 
+MAX_PLACEHOLDER_LEN = 200
+
+
+def _cap(text: str) -> str:
+    """Bound server-supplied text before it goes into a form placeholder."""
+    return text if len(text) <= MAX_PLACEHOLDER_LEN else text[: MAX_PLACEHOLDER_LEN - 1] + "…"
+
+
 MIN_VERSION_TEXT = ".".join(str(p) for p in MIN_MCHARBOR_VERSION)
 
 
@@ -174,10 +182,10 @@ class _ValidatingMixin:
             error = "invalid_auth"
         except UnsupportedVersion as err:
             error = "unsupported_version"
-            placeholders = {"version": err.version or "unknown", "minimum": MIN_VERSION_TEXT}
+            placeholders = {"version": _cap(err.version or "unknown"), "minimum": MIN_VERSION_TEXT}
         except MissingPermissions as err:
             error = "missing_permissions"
-            placeholders = {"permissions": ", ".join(err.missing)}
+            placeholders = {"permissions": _cap(", ".join(err.missing))}
         except KeyTooBroad:
             error = "key_too_broad"
             placeholders = {"allowed": ", ".join(ALLOWED_PERMISSIONS)}

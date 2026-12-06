@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from pathlib import Path
 
 DOMAIN = "mcharbor"
 
 # Oldest McHarbor server version the integration supports.
 MIN_MCHARBOR_VERSION = (2026, 11, 0)
 
-USER_AGENT = "HomeAssistant-McHarbor"
+_MANIFEST_VERSION = json.loads(
+    (Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")
+)["version"]
+USER_AGENT = f"HomeAssistant-McHarbor/{_MANIFEST_VERSION}"
 
 CONF_URL = "url"
 CONF_API_KEY = "api_key"
