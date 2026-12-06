@@ -44,6 +44,14 @@ def test_manifest_fields():
         assert m[key]
 
 
+def test_manifest_version_is_calendar_version():
+    # YEAR.MONTH.RELEASE, no leading zeros, optional bN beta; release.yml checks tags the same way.
+    import re
+
+    version = json.loads(MANIFEST.read_text())["version"]
+    assert re.fullmatch(r"20[0-9]{2}\.(1[0-2]|[1-9])\.[1-9][0-9]*(b[1-9][0-9]*)?", version)
+
+
 def test_brand_images_sizes():
     # Shortest side 128-256 px for 1x, double for @2x.
     icon, icon2 = open_png("icon.png"), open_png("icon@2x.png")

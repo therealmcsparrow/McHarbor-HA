@@ -34,7 +34,7 @@ body:
     attributes:
       label: "McHarbor integration version"
       description: "Shown in HACS, or in Settings → Devices & services → McHarbor."
-      placeholder: "for example 0.1.0"
+      placeholder: "for example 2026.12.1"
     validations:
       required: true
 

@@ -8,7 +8,7 @@
 
 [![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=therealmcsparrow&repository=McHarbor-HA&category=integration)
 
-A Home Assistant custom integration for [McHarbor](https://github.com/therealmcsparrow/McHarbor-HA), a self-hosted Docker/Compose control plane. It shows your McHarbor environments, Compose stacks and containers in Home Assistant, and lets you start, stop, restart and update them from dashboards and automations.
+A Home Assistant custom integration for [McHarbor](https://github.com/therealmcsparrow/McHarbor), a self-hosted Docker/Compose control plane. It shows your McHarbor environments, Compose stacks and containers in Home Assistant, and lets you start, stop, restart and update them from dashboards and automations.
 
 It talks to McHarbor only through its public HTTP API, with an API key you create. Every action is a normal API call with that key, so McHarbor's permissions, approval rules and audit log apply as they always do.
 
