@@ -242,9 +242,141 @@ Rules that never change:
 
 Any other failure raises an error in Home Assistant. A refused permission names the permission the key lacks.
 
+## Troubleshooting
+
+### Setup fails
+
+| Message | What to do |
+|---|---|
+| Could not connect to McHarbor | Check the URL and that McHarbor is running. For a self-signed certificate, turn off **Verify SSL certificate**. If the server is down when Home Assistant starts, the entry retries on its own. |
+| Enter a full URL | The URL must start with `http://` or `https://`. Remove any user name, password, query or fragment. |
+| McHarbor rejected the API key | Check that you pasted the whole key and that it was not revoked in McHarbor. |
+| McHarbor is too old | Update McHarbor. See [Supported versions](#supported-versions). |
+| The API key lacks these permissions | Add the listed permissions to the key. See [Create the API key](#create-the-api-key). |
+| The API key is too broad | Create a narrower key. See [Key scope](#key-scope-commercial-and-homelab-installs). |
+| This API key cannot see any environment | Give the key access to at least one environment. |
+| The URL or key belongs to a different McHarbor instance | You are reauthenticating or reconfiguring with a URL or key from another instance. Use the original one. |
+
+### The key stops working
+
+If McHarbor rejects the key after setup, Home Assistant starts a reauthentication. Open **Settings > Devices & services**, choose **Reauthenticate** on McHarbor, and enter a new key. This happens when you revoke or delete the key.
+
+If a key on a commercial install becomes too broad, the integration shows a repair issue and does not load. Create a narrow key and reauthenticate with it. On a homelab install the repair issue is a warning and the integration keeps running.
+
+### Entities and events
+
+- **Live updates stop.** If the event stream drops, the integration retries with a wait that grows from 2 seconds up to 5 minutes. While it is down, it polls McHarbor every 30 seconds. When the stream is back, it resyncs every 5 minutes. Entities stay available during this. If it does not recover, check that McHarbor is reachable and that the key still has `events.view`.
+- **One environment is unavailable.** Only that environment's entities go unavailable, and its **Connected** sensor turns off. The rest keep working.
+- **Container entities are missing.** They are disabled by default. Enable them in the entity settings. See [Devices and entities](#devices-and-entities).
+- **No switch, button or update entity.** The key needs `containers.manage` or `stacks.manage`, and protected items never get them. Change the key, then reload the entry.
+- **No alert events.** The key needs `alerts.view`. Alerts that were already firing at startup do not fire events. See [Events](#events).
+
+### Actions fail or do not run
+
+- An error that names a permission means the key lacks it. Add it in McHarbor.
+- Any other error says McHarbor could not run the action. Turn on debug logging (below) and read the log.
+- If the entity has a `pending_approval` attribute, McHarbor is holding the action. Approve it in McHarbor. See [Approvals](#approvals).
+- Home Assistant never retries an action. Run it again yourself.
+
+### Debug logging
+
+Add this to `configuration.yaml` and restart, or use the `logger.set_level` action:
+
+```yaml
+logger:
+  logs:
+    custom_components.mcharbor: debug
+```
+
+The log does not contain the API key. Next, download the diagnostics (see [Diagnostics](#diagnostics)).
+
+### Report a problem
+
+Open an issue with the bug report form on GitHub. Attach the diagnostics file and the relevant log lines. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
 ## Diagnostics
 
-The diagnostics download contains counts and flags only: McHarbor version, licence tier, the key's permission names, and per environment the number of containers and stacks and whether the stream is connected. It redacts the API key, the URL, URL credentials and IP addresses. It does not name your stacks, containers or hosts.
+Open the entry in **Settings > Devices & services** and choose **Download diagnostics**. The file contains counts and flags only: McHarbor version, licence tier, the key's permission names, and per environment the number of containers and stacks and whether the stream is connected. It redacts the API key, the URL, URL credentials and IP addresses. It does not name your stacks, containers or hosts.
+
+## Example automations
+
+Entity IDs below are placeholders. Yours come from your stack names, for example `button.media_stack_restart`. For more examples see [Events](#events).
+
+A notification when an alert fires:
+
+```yaml
+automation:
+  - alias: "McHarbor alert notice"
+    triggers:
+      - trigger: event
+        event_type: mcharbor_alert
+        event_data:
+          state: firing
+    actions:
+      - action: persistent_notification.create
+        data:
+          title: "McHarbor: {{ trigger.event.data.alert_name }}"
+          message: >-
+            {{ trigger.event.data.environment }}
+            {{ trigger.event.data.subject }}
+            {{ trigger.event.data.message }}
+```
+
+Restart a stack every night at 04:00. This needs `stacks.manage`:
+
+```yaml
+automation:
+  - alias: "Restart media stack at night"
+    triggers:
+      - trigger: time
+        at: "04:00:00"
+    actions:
+      - action: button.press
+        target:
+          entity_id: button.media_stack_restart
+```
+
+A notification when an action waits for approval:
+
+```yaml
+automation:
+  - alias: "McHarbor approval pending"
+    triggers:
+      - trigger: event
+        event_type: mcharbor_approval
+        event_data:
+          state: pending
+    actions:
+      - action: persistent_notification.create
+        data:
+          title: "McHarbor needs an approval"
+          message: "{{ trigger.event.data.action }}"
+```
+
+## Known limitations
+
+- The integration cannot remove anything or acknowledge alerts. See [What it does not do](#what-it-does-not-do).
+- It never retries an action. See [Approvals](#approvals).
+- Alerts are polled every 60 seconds, so an alert can show up to a minute late.
+- While the event stream is down, state updates arrive every 30 seconds instead of within seconds.
+- Image update checks run at most every 6 hours by default, and only for entities you enabled.
+- On commercial, enterprise, trial and NFR installs, and when McHarbor reports a tier it cannot read, a key that is too broad is refused. See [Key scope](#key-scope-commercial-and-homelab-installs).
+- Without `account.self.manage`, Home Assistant cannot run an approved action. You run it in McHarbor.
+- Tests run against Home Assistant 2026.10.x. Later releases up to 2026.12 are listed as supported, but have not been tested in CI. The minimum is 2026.10.0.
+
+## Remove the integration
+
+1. Go to **Settings > Devices & services** and open **McHarbor**.
+2. Open the menu (three dots) next to the entry and choose **Delete**.
+
+Home Assistant removes the entry's devices and entities, the repair issues, and the stored approval ids. Automations that use these entities are not changed. Fix or delete them yourself.
+
+To remove the code as well:
+
+1. Open HACS, find **McHarbor**, and choose **Remove** from its menu.
+2. Restart Home Assistant.
+
+Finally, open McHarbor and revoke the **Home Assistant** API key. Deleting the integration does not revoke it.
 
 ## Security notes
 

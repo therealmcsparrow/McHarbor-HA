@@ -2,6 +2,16 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.2] - 2026-12-06
+
+### Added
+
+- README sections for troubleshooting, removal, example automations and known limitations.
+
+### Changed
+
+- Hassfest check updated to a newer pinned commit.
+
 ## [2026.12.1] - 2026-12-06
 
 ### Added
