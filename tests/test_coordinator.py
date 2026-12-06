@@ -17,6 +17,7 @@ from custom_components.mcharbor.api.errors import (
     McHarborApiError,
     McHarborAuthError,
     McHarborConnectionError,
+    McHarborPermissionError,
 )
 from custom_components.mcharbor.api.models import (
     Container,
@@ -355,3 +356,59 @@ async def test_disconnect_requests_refresh_connect_does_not(hass):
     await hass.async_block_till_done()
     coord.async_request_refresh.assert_awaited_once()
     assert coord.update_interval == FALLBACK_POLL_INTERVAL
+
+
+async def test_permission_error_on_stacks_keeps_previous_stacks(hass):
+    client = _client()
+    coord = _coord(hass, client)
+    coord.data = await coord._async_update_data()
+    client.get_stacks.side_effect = McHarborPermissionError()
+    data = await coord._async_update_data()
+    assert set(data.stacks) == {"media"}
+
+
+@pytest.mark.parametrize("method", ["get_environments", "get_containers"])
+async def test_permission_error_elsewhere_raises_update_failed(hass, method):
+    client = _client()
+    getattr(client, method).side_effect = McHarborPermissionError()
+    coord = _coord(hass, client)
+    with pytest.raises(UpdateFailed) as exc:
+        await coord._async_update_data()
+    assert "McHarborPermissionError" in str(exc.value)
+    assert exc.value.__cause__ is None
+
+
+async def test_stacks_failure_warns_once_then_debug_and_resets(hass, caplog):
+    client = _client()
+    coord = _coord(hass, client)
+    coord.data = await coord._async_update_data()
+    caplog.set_level("DEBUG", logger="custom_components.mcharbor.coordinator")
+    client.get_stacks.side_effect = McHarborPermissionError()
+
+    def warnings():
+        return [r for r in caplog.records if r.levelname == "WARNING"]
+
+    await coord._async_update_data()
+    await coord._async_update_data()
+    assert len(warnings()) == 1
+    assert any(r.levelname == "DEBUG" and "Stacks" in r.message for r in caplog.records)
+
+    client.get_stacks.side_effect = None
+    await coord._async_update_data()
+    client.get_stacks.side_effect = McHarborPermissionError()
+    await coord._async_update_data()
+    assert len(warnings()) == 2
+
+
+async def test_stacks_refetch_tolerates_permission_error(hass, freezer):
+    client = _client()
+    coord = _coord(hass, client)
+    data = await coord._async_update_data()
+    coord.async_set_updated_data(data)
+    client.get_stacks.side_effect = McHarborPermissionError()
+    await coord.async_request_stacks_refresh()
+    freezer.tick(timedelta(seconds=STACKS_REFETCH_DEBOUNCE + 0.5))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert coord.data is data
+    await coord.async_shutdown()

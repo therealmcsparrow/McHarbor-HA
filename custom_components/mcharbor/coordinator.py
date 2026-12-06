@@ -14,7 +14,12 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api.client import McHarborClient
-from .api.errors import McHarborApiError, McHarborAuthError, McHarborConnectionError
+from .api.errors import (
+    McHarborApiError,
+    McHarborAuthError,
+    McHarborConnectionError,
+    McHarborPermissionError,
+)
 from .api.models import Container, ContainerStats, Environment, Stack
 from .api.sse import SseEvent
 from .api.status import COMPOSE_PROJECT_LABEL, derive_stack_status
@@ -28,6 +33,8 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 _HEALTH_PAREN_RE = re.compile(r"\s*\((?:health:\s*)?(?:healthy|unhealthy|starting)\)")
+
+_STACKS_TOLERATED = (McHarborConnectionError, McHarborApiError, McHarborPermissionError)
 
 _RUNNING_ACTIONS = frozenset({"start", "unpause", "restart"})
 _EXITED_ACTIONS = frozenset({"die", "stop", "kill"})
@@ -68,6 +75,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
         self.env_id = environment.id
         self.stream_connected = False
         self._stats_consumers = 0
+        self._stacks_failing = False
         self._stacks_debouncer = Debouncer(
             hass,
             _LOGGER,
@@ -118,13 +126,11 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             containers = await self.client.get_containers(self.env_id)
             try:
                 stacks = await self.client.get_stacks(self.env_id)
-            except (McHarborConnectionError, McHarborApiError) as err:
-                _LOGGER.warning(
-                    "Stacks fetch for environment %s failed, keeping previous: %s",
-                    self.env_id,
-                    type(err).__name__,
-                )
+            except _STACKS_TOLERATED as err:
+                self._log_stacks_failure("fetch", err)
                 stacks = list(self.data.stacks.values()) if self.data else []
+            else:
+                self._stacks_failing = False
             by_name = {c.name: c for c in containers}
             stats: dict[str, ContainerStats] = {}
             if self.stats_wanted:
@@ -133,8 +139,8 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
                 stats = {id_to_name[cid]: s for cid, s in by_id.items() if cid in id_to_name}
         except McHarborAuthError as err:
             raise ConfigEntryAuthFailed("API key rejected") from err
-        except (McHarborConnectionError, McHarborApiError) as err:
-            raise UpdateFailed(f"update failed: {type(err).__name__}") from err
+        except (McHarborConnectionError, McHarborApiError, McHarborPermissionError) as err:
+            raise UpdateFailed(f"update failed: {type(err).__name__}") from None
         return EnvironmentData(
             environment=environment,
             containers=by_name,
@@ -224,14 +230,25 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
         except McHarborAuthError:
             _LOGGER.warning("Stacks refetch for environment %s rejected the API key", self.env_id)
             return
-        except (McHarborConnectionError, McHarborApiError) as err:
-            _LOGGER.warning(
-                "Stacks refetch for environment %s failed: %s", self.env_id, type(err).__name__
-            )
+        except _STACKS_TOLERATED as err:
+            self._log_stacks_failure("refetch", err)
             return
+        self._stacks_failing = False
         if self.data is None:
             return
         self.async_set_updated_data(replace(self.data, stacks={s.name: s for s in stacks}))
+
+    def _log_stacks_failure(self, what: str, err: Exception) -> None:
+        """Warn when stacks start failing, debug while they keep failing."""
+        level = logging.DEBUG if self._stacks_failing else logging.WARNING
+        self._stacks_failing = True
+        _LOGGER.log(
+            level,
+            "Stacks %s for environment %s failed, keeping previous: %s",
+            what,
+            self.env_id,
+            type(err).__name__,
+        )
 
     async def async_shutdown(self) -> None:
         self._stacks_debouncer.async_shutdown()
