@@ -36,6 +36,8 @@ STACKS_REFETCH_DEBOUNCE = 2.0
 
 SSE_BACKOFF_MIN = 2.0
 SSE_BACKOFF_MAX = 300.0
+# Seconds allowed from opening the stream until the first "connected" frame.
+SSE_CONNECT_TIMEOUT = 30.0
 
 EVENT_ALERT = "mcharbor_alert"
 EVENT_APPROVAL = "mcharbor_approval"
