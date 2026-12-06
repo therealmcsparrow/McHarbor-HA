@@ -326,6 +326,12 @@ WantedBy=multi-user.target
 
 Then run `systemctl daemon-reload && systemctl enable --now mcharbor-shim`. Check from the Home Assistant terminal with `curl -k https://<shim-ip>:8705/api/health`, then set up the integration with `https://<shim-ip>:8705`.
 
+If the service fails to start, `journalctl -u mcharbor-shim -n 30` shows the reason:
+
+- **`Cannot find device "<name>"`**: the parent interface name is wrong. `ip -br link` lists the host's interfaces. A macvlan interface already on the host shows its parent after the `@`, for example `mcharbor-ab12cd@enp1s0` means the parent is `enp1s0`. Otherwise use the wired interface that is `UP` and holds the host's LAN address; macvlan does not work over Wi-Fi (`wl...`). Fix the name in the unit file, then run `systemctl daemon-reload && systemctl restart mcharbor-shim`.
+- **`RTNETLINK answers: File exists`**: an earlier attempt left the shim or its route in place. Remove it with `ip link del mcharbor-shim` and restart the service.
+- **`permission denied while trying to connect to the docker API`** when running `docker network inspect`: your user is not in the `docker` group. Run the command with `sudo`.
+
 The shim also works when McHarbor runs in Docker with its port published, if you prefer not to change McHarbor's networks. Another way out is to run Home Assistant with `network_mode: host`. Home Assistant then uses the host's address, so anything that points at its old address must change.
 
 ### The key stops working
