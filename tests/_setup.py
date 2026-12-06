@@ -122,12 +122,14 @@ def patched(client, validation=None, validate_side_effect=None):
     listener.stop = AsyncMock()
     validate = AsyncMock(return_value=validation or result(), side_effect=validate_side_effect)
     with (
-        patch("custom_components.mcharbor.McHarborClient", return_value=client),
+        patch("custom_components.mcharbor.McHarborClient", return_value=client) as client_cls,
         patch("custom_components.mcharbor.validate_connection", validate),
         patch("custom_components.mcharbor.EventListener", return_value=listener) as listener_cls,
         patch("custom_components.mcharbor.async_get_clientsession"),
     ):
-        yield MagicMock(listener=listener, listener_cls=listener_cls, validate=validate)
+        yield MagicMock(
+            listener=listener, listener_cls=listener_cls, validate=validate, client_cls=client_cls
+        )
 
 
 async def setup(hass, entry, client, **kw):
