@@ -275,7 +275,7 @@ The GUI does not set a fixed address, and the connection is lost when the McHarb
 
 **In the compose file (YAML)**
 
-Pick a free LAN address outside your DHCP range, for example `10.35.35.251`. Add the macvlan network to the McHarbor service, keep the networks it already has, and recreate the container with `docker compose up -d`:
+Pick a free LAN address outside your DHCP range for McHarbor (`<mcharbor-ip>` below). Add the macvlan network to the McHarbor service, keep the networks it already has, and recreate the container with `docker compose up -d`:
 
 ```yaml
 services:
@@ -283,7 +283,7 @@ services:
     networks:
       default: {}
       lan:
-        ipv4_address: 10.35.35.251
+        ipv4_address: <mcharbor-ip>
 
 networks:
   lan:
@@ -291,9 +291,9 @@ networks:
     name: <macvlan-network>
 ```
 
-`docker network ls --filter driver=macvlan` lists the macvlan network names. If the service already lists networks, add `lan` next to them instead of `default`. Without compose, `docker network connect --ip 10.35.35.251 <macvlan-network> <mcharbor-container>` does the same until the container is recreated.
+`docker network ls --filter driver=macvlan` lists the macvlan network names. If the service already lists networks, add `lan` next to them instead of `default`. Without compose, `docker network connect --ip <mcharbor-ip> <macvlan-network> <mcharbor-container>` does the same until the container is recreated.
 
-Check from the Home Assistant terminal with `curl -k https://10.35.35.251:8705/api/health`, then set up the integration with `https://10.35.35.251:8705`.
+Check from the Home Assistant terminal with `curl -k https://<mcharbor-ip>:8705/api/health`, then set up the integration with `https://<mcharbor-ip>:8705`.
 
 McHarbor is now also reachable from the whole LAN at the new address, as it already is at the host's address on port 8705.
 
@@ -301,7 +301,7 @@ McHarbor is now also reachable from the whole LAN at the new address, as it alre
 
 McHarbor then runs on the host itself, so there is no container to connect. Instead, give the host a small macvlan interface (a "shim") on the same network. The host and Home Assistant can talk through it. A native install listens on port 8705 on all host addresses, so McHarbor is reachable at the shim's address.
 
-You need the macvlan network's parent interface (`docker network inspect <macvlan-network> -f '{{.Options.parent}}'`, below `eth0`), a free LAN address for the shim outside your DHCP range (below `10.35.35.250`), and Home Assistant's address (below `10.35.35.1`).
+You need the macvlan network's parent interface (`docker network inspect <macvlan-network> -f '{{.Options.parent}}'`; `<parent-interface>` below), a free LAN address for the shim outside your DHCP range (`<shim-ip>` below), and Home Assistant's address (`<ha-ip>` below).
 
 Save this as `/etc/systemd/system/mcharbor-shim.service`:
 
@@ -314,17 +314,23 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/sbin/ip link add mcharbor-shim link eth0 type macvlan mode bridge
-ExecStart=/sbin/ip addr add 10.35.35.250/32 dev mcharbor-shim
+ExecStart=/sbin/ip link add mcharbor-shim link <parent-interface> type macvlan mode bridge
+ExecStart=/sbin/ip addr add <shim-ip>/32 dev mcharbor-shim
 ExecStart=/sbin/ip link set mcharbor-shim up
-ExecStart=/sbin/ip route add 10.35.35.1/32 dev mcharbor-shim
+ExecStart=/sbin/ip route add <ha-ip>/32 dev mcharbor-shim
 ExecStop=/sbin/ip link del mcharbor-shim
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Then run `systemctl daemon-reload && systemctl enable --now mcharbor-shim`. Check from the Home Assistant terminal with `curl -k https://10.35.35.250:8705/api/health`, then set up the integration with `https://10.35.35.250:8705`.
+Then run `systemctl daemon-reload && systemctl enable --now mcharbor-shim`. Check from the Home Assistant terminal with `curl -k https://<shim-ip>:8705/api/health`, then set up the integration with `https://<shim-ip>:8705`.
+
+If the service fails to start, `journalctl -u mcharbor-shim -n 30` shows the reason:
+
+- **`Cannot find device "<name>"`**: the parent interface name is wrong. `ip -br link` lists the host's interfaces. A macvlan interface already on the host shows its parent after the `@`, for example `mcharbor-ab12cd@enp1s0` means the parent is `enp1s0`. Otherwise use the wired interface that is `UP` and holds the host's LAN address; macvlan does not work over Wi-Fi (`wl...`). Fix the name in the unit file, then run `systemctl daemon-reload && systemctl restart mcharbor-shim`.
+- **`RTNETLINK answers: File exists`**: an earlier attempt left the shim or its route in place. Remove it with `ip link del mcharbor-shim` and restart the service.
+- **`permission denied while trying to connect to the docker API`** when running `docker network inspect`: your user is not in the `docker` group. Run the command with `sudo`.
 
 The shim also works when McHarbor runs in Docker with its port published, if you prefer not to change McHarbor's networks. Another way out is to run Home Assistant with `network_mode: host`. Home Assistant then uses the host's address, so anything that points at its old address must change.
 
