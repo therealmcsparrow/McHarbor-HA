@@ -1,0 +1,251 @@
+# McHarbor for Home Assistant
+
+A Home Assistant custom integration for [McHarbor](https://github.com/therealmcsparrow/McHarbor-HA), a self-hosted Docker/Compose control plane. It shows your McHarbor environments, Compose stacks and containers in Home Assistant, and lets you start, stop, restart and update them from dashboards and automations.
+
+It talks to McHarbor only through its public HTTP API, with an API key you create. Every action is a normal API call with that key, so McHarbor's permissions, approval rules and audit log apply as they always do.
+
+- Domain: `mcharbor`
+- Licence: Apache-2.0 (see [Brand note](#brand-note))
+- Version: 0.1.0
+
+## What it does
+
+- Shows environments, stacks and containers as Home Assistant devices, with live state. The integration listens to McHarbor's event stream, so changes show up within seconds.
+- Starts, stops, restarts and updates stacks and containers.
+- Turns McHarbor alerts into Home Assistant events and notifications.
+- Follows actions that McHarbor holds for approval, and tells you what happened.
+
+## What it does not do
+
+- It does not manage VMs, system containers, Kubernetes or Swarm.
+- It does not touch workflows, container logs, the browser terminal, or images, volumes and networks.
+- It cannot remove anything. There is no stack `down`, and no container remove, kill or prune. This holds even if the key could do these in McHarbor.
+- It cannot acknowledge alerts.
+- It ships no Lovelace dashboard, custom card, sidebar panel or blueprints.
+- It does not change McHarbor in any way.
+
+## Supported versions
+
+| | Supported |
+|---|---|
+| McHarbor | 2026.11.0 or newer. The current and previous release are supported. Older versions are refused at setup with a message. |
+| Home Assistant | 2026.10 to 2026.12 |
+
+## Install
+
+The integration is not in the default HACS list yet. Add it as a custom repository.
+
+1. In Home Assistant, open HACS.
+2. Open the menu in the top right and choose **Custom repositories**.
+3. Enter `https://github.com/therealmcsparrow/McHarbor-HA` and choose the type **Integration**.
+4. Find **McHarbor** in HACS, download it, and restart Home Assistant.
+5. Go to **Settings > Devices & services > Add integration** and pick **McHarbor**.
+
+## Create the API key
+
+In McHarbor, create an API key and name it **Home Assistant**. The name is what McHarbor's audit log shows for actions that come from Home Assistant.
+
+Give the key only these permissions.
+
+Required:
+
+| Permission | Used for |
+|---|---|
+| `environments.view` | List environments |
+| `containers.view` | Container state and stats |
+| `stacks.view` | Stack state |
+| `events.view` | The live event stream |
+
+Optional:
+
+| Permission | What it adds |
+|---|---|
+| `containers.manage` | Container switch, restart button and update install |
+| `stacks.manage` | Stack switch, restart button and update install |
+| `alerts.view` | Alert events, notifications and the Firing alerts sensor |
+| `account.self.manage` | Lets Home Assistant run an approved action. See the warning below. |
+
+Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration.
+
+> **Warning about `account.self.manage`.** This permission lets Home Assistant run an action after someone approves it in McHarbor. It also grants account self-management. If the key leaks, an attacker could abuse that permission to take over the account. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor.
+
+### Key scope: commercial and homelab installs
+
+The integration checks how broad the key is. A key is too broad if it is a wildcard key or holds any permission outside this list: `environments.view`, `containers.view`, `containers.manage`, `stacks.view`, `stacks.manage`, `events.view`, `alerts.view`, `account.self.manage`, `host.view`, `updates.view`.
+
+What happens depends on the licence tier McHarbor reports:
+
+| Licence tier | Too broad key |
+|---|---|
+| `homelab`, `non_commercial`, `unlicensed` | Setup continues. Home Assistant shows a repair issue that explains the risk. |
+| `commercial`, `enterprise`, `trial`, `nfr`, or a tier it cannot read | Setup is refused. |
+
+The check runs again every time Home Assistant starts. If a key on a commercial install becomes too broad, the integration raises a repair issue and stops loading until you give it a narrow key.
+
+## Set up
+
+1. Enter the McHarbor URL, for example `https://mcharbor.local:8080`. Do not put a user name, password, query or fragment in it.
+2. Paste the API key.
+3. Leave **Verify SSL certificate** on. Turn it off only for a self-signed certificate you trust.
+4. Choose the environments Home Assistant should follow. You must pick at least one.
+
+One entry covers one McHarbor instance and one key. A second entry for the same instance is refused.
+
+To change the URL or the SSL setting later, use **Reconfigure** on the entry. If McHarbor rejects the key, Home Assistant asks you to reauthenticate with a new one.
+
+### Options
+
+Open the entry and choose **Configure**.
+
+| Option | Default | Notes |
+|---|---|---|
+| Environments | what you chose at setup | At least one |
+| Update check interval (hours) | 6 | Minimum 1. Controls how often image update checks run. |
+| Alert notifications | on | Turns the Home Assistant notification for new alerts on or off. Events are always sent. |
+
+## Devices and entities
+
+Devices are nested: instance, then environment, then stack, then container. A container that belongs to no stack sits under its environment.
+
+To avoid flooding Home Assistant, container entities are disabled by default. Enable the ones you want in the entity settings.
+
+| Device | Entity | Type | Default | Needs |
+|---|---|---|---|---|
+| Environment | Connected | Binary sensor (connectivity) | Enabled | view |
+| Environment | Containers running | Sensor | Enabled | view |
+| Environment | Firing alerts | Sensor. The `alerts` attribute lists name, severity, subject and message. | Enabled | `alerts.view` |
+| Stack | Status | Sensor: `running`, `partial`, `stopped`, `unknown` | Enabled | view |
+| Stack | Running | Switch | Enabled | `stacks.manage` |
+| Stack | Restart | Button | Enabled | `stacks.manage` |
+| Stack | Update | Update | Enabled | `stacks.manage` to install |
+| Container | State | Sensor: `created`, `running`, `paused`, `restarting`, `removing`, `exited`, `dead`, `unknown`. The `health` attribute shows the health check result. | Disabled | view |
+| Container | Running | Switch | Disabled | `containers.manage` |
+| Container | Restart | Button | Disabled | `containers.manage` |
+| Container | CPU, Memory | Sensors (percent) | Disabled | view |
+| Container | Update | Update | Disabled | `containers.manage` to install |
+
+Notes:
+
+- The stack **Running** switch is on when the stack is `running` or `partial`. Turning it on for a `partial` stack starts the rest.
+- Stats are fetched only while at least one CPU or Memory sensor is enabled.
+- Update checks cover only the stacks and containers whose update entity is enabled. This keeps you inside registry rate limits.
+- Only stacks McHarbor manages get an Update entity. A container update pulls the image and recreates the container.
+- Containers and stacks that McHarbor marks as protected (its own components) keep their state sensors but get no switch, button or update entity.
+- An offline environment makes only its own entities unavailable. Its **Connected** sensor turns off.
+
+## Events
+
+The integration fires two events on the Home Assistant event bus.
+
+### `mcharbor_alert`
+
+Fired when an alert starts firing and when it resolves.
+
+| Key | Content |
+|---|---|
+| `alert_name` | Name of the alert |
+| `severity` | Severity |
+| `environment` | Environment name. Empty for instance-level alerts. |
+| `subject` | What the alert is about |
+| `message` | Alert message |
+| `state` | `firing` or `resolved` |
+| `url` | Link to the alerts page in McHarbor |
+
+Behaviour:
+
+- Needs `alerts.view`. McHarbor has no alert stream, so the integration checks every 60 seconds.
+- Alerts that are already firing when Home Assistant starts do not fire events. They only fill the Firing alerts sensor, so a restart does not flood you.
+- Alerts with no environment (instance-level) still fire events. They count in no environment sensor.
+- When an alert disappears from the firing list, a `resolved` event fires and its notification is dismissed.
+
+Example, a phone message for critical alerts:
+
+```yaml
+automation:
+  - alias: "McHarbor critical alert"
+    triggers:
+      - trigger: event
+        event_type: mcharbor_alert
+        event_data:
+          state: firing
+          severity: critical
+    actions:
+      - action: notify.notify
+        data:
+          title: "McHarbor: {{ trigger.event.data.alert_name }}"
+          message: >-
+            {{ trigger.event.data.subject }}
+            {{ trigger.event.data.message }}
+```
+
+Check the severity values your McHarbor sends and adjust `severity` to match.
+
+### `mcharbor_approval`
+
+Fired as an approval changes state.
+
+| Key | Content |
+|---|---|
+| `approval_id` | McHarbor's approval id |
+| `state` | `pending`, `executed`, `denied`, `expired`, `cancelled` or `failed` |
+| `action` | Short text, for example `Stop stack media` |
+| `entity_id` | The entity that started the action, or empty if unknown |
+
+Example, a message when an approval is refused or runs out:
+
+```yaml
+automation:
+  - alias: "McHarbor approval ended badly"
+    triggers:
+      - trigger: event
+        event_type: mcharbor_approval
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.event.data.state in ['denied', 'expired', 'cancelled', 'failed'] }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          title: "McHarbor approval {{ trigger.event.data.state }}"
+          message: "{{ trigger.event.data.action }}"
+```
+
+## Approvals
+
+McHarbor can hold an action until someone approves it. When that happens:
+
+1. Home Assistant raises a notification, fires `mcharbor_approval` with `state: pending`, and sets a `pending_approval` attribute on the entity. The attribute holds the approval id. The call does not fail.
+2. Every 30 seconds it checks the approval, until it ends or expires.
+3. If the approval ends as `denied`, `expired` or `cancelled`, you get a notification and an event, and the attribute clears.
+4. If it is approved:
+   - **With `account.self.manage`:** Home Assistant runs the approved action once. When McHarbor reports it as `executed`, the event fires and the notification is dismissed. If running it fails, you get a `failed` event and a notification.
+   - **Without it:** the notification says "Approved: run it in McHarbor". Home Assistant does not run the action.
+5. If Home Assistant loses track of an approval, it sends a `failed` event and tells you to check McHarbor.
+
+Rules that never change:
+
+- Actions are never retried. A held, denied or failed action stays visible. It does not run again on its own.
+- After a Home Assistant restart, the integration picks up the approvals this key requested and re-creates their notifications. An approval that is already approved is never run automatically after a restart. The notification tells you to run it in McHarbor.
+- An `approved` state does not fire its own event. You see `executed` or `failed` next, or only the notification when the key lacks `account.self.manage`.
+
+Any other failure raises an error in Home Assistant. A refused permission names the permission the key lacks.
+
+## Diagnostics
+
+The diagnostics download contains counts and flags only: McHarbor version, licence tier, the key's permission names, and per environment the number of containers and stacks and whether the stream is connected. It redacts the API key, the URL, URL credentials and IP addresses. It does not name your stacks, containers or hosts.
+
+## Security notes
+
+- Use a narrow key named "Home Assistant" and give it only what you need. See [Create the API key](#create-the-api-key).
+- Leave `account.self.manage` off unless you need to run approved actions from Home Assistant.
+- The key is stored in the Home Assistant config entry. It is kept out of logs, diagnostics and error messages.
+- Requests carry the header `User-Agent: HomeAssistant-McHarbor/<version>`.
+- Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Brand note
+
+The code in this repository is licensed under Apache-2.0. The McHarbor name and logos are not covered by that licence. They stay with their owner, and the licence gives you no right to use them beyond showing this integration in Home Assistant and HACS.
+
+## Changes
+
+See [CHANGELOG.md](CHANGELOG.md).
