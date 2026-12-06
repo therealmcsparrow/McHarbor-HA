@@ -1,0 +1,71 @@
+name: Release
+
+# Runs when a version tag is pushed. It builds the integration zip, attests it,
+# then creates the release for the existing tag. It never creates or moves tags.
+on:
+  push:
+    tags:
+      - "[0-9]*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, attest and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release and upload assets
+      id-token: write # sign attestations
+      attestations: write # store attestations
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check tag format
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(b[0-9]+)?$'; then
+            echo "::error::Tag is not a version (MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCHbN for a beta)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag matches manifest version
+        run: |
+          set -euo pipefail
+          version=$(python3 -c "import json;print(json.load(open('custom_components/mcharbor/manifest.json'))['version'])")
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::Release tag '$TAG' does not match manifest version '$version'"
+            exit 1
+          fi
+
+      - name: Build integration zip
+        run: |
+          set -euo pipefail
+          (cd custom_components/mcharbor && zip -r -X "$GITHUB_WORKSPACE/mcharbor.zip" . -x '*__pycache__*' '*.pyc')
+          unzip -l mcharbor.zip
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: mcharbor.zip
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=()
+          case "$TAG" in
+            *b*) flags+=(--prerelease --latest=false) ;;
+          esac
+          gh release create "$TAG" mcharbor.zip --verify-tag --title "$TAG" --generate-notes "${flags[@]}"

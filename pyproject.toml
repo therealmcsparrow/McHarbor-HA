@@ -1,7 +1,7 @@
 [tool.ruff]
 target-version = "py314"
 line-length = 100
-extend-exclude = [".venv", "docs"]
+extend-exclude = [".venv", "docs", "scripts"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]

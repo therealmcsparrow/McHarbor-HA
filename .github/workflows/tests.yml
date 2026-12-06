@@ -3,31 +3,34 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   tests:
+    name: Tests
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.14"]
-        # PHCC 0.13.375 pins HA 2026.10.4. No PHCC release exists yet for
-        # HA 2026.11 or 2026.12; add those entries once PHCC publishes them.
-        # The hassfest and HACS workflows cover the newer HA versions.
-        phcc: ["0.13.375"]
+    permissions:
+      contents: read
+    env:
+      PYTHON_VERSION: "3.14"
+      # PHCC 0.13.375 pins HA 2026.10.4. No PHCC release exists yet for
+      # HA 2026.11 or 2026.12; bump this once PHCC publishes one.
+      # The Hassfest and HACS jobs cover the newer HA versions.
+      PHCC_VERSION: "0.13.375"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: ${{ matrix.python-version }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements_test.txt
-          pip install "pytest-homeassistant-custom-component==${{ matrix.phcc }}"
+          pip install "pytest-homeassistant-custom-component==${PHCC_VERSION}"
       - name: Ruff
         run: ruff check .
       - name: Pytest
