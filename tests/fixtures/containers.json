@@ -1,0 +1,22 @@
+[
+  {
+    "Id": "c1",
+    "Names": ["/plex"],
+    "Image": "plexinc/pms-docker:latest",
+    "State": "running",
+    "Status": "Up 2 hours (healthy)",
+    "Labels": {"com.docker.compose.project": "media"},
+    "StackName": "media",
+    "StackService": "plex",
+    "Protected": false
+  },
+  {
+    "Id": "c2",
+    "Names": ["/mcharbor"],
+    "Image": "mcsparrow/mcharbor:latest",
+    "State": "running",
+    "Status": "Up 3 min",
+    "Labels": null,
+    "Protected": true
+  }
+]

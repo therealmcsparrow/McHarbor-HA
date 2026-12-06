@@ -1,0 +1,15 @@
+[
+  {
+    "id": "s1",
+    "name": "media",
+    "environmentId": "env1",
+    "status": "running",
+    "type": "managed",
+    "orchestrator": "compose",
+    "protected": false,
+    "services": [
+      {"name": "plex", "containerId": "c1", "status": "running", "image": "plexinc/pms-docker"},
+      {"name": "sonarr", "status": "stopped", "image": "linuxserver/sonarr"}
+    ]
+  }
+]

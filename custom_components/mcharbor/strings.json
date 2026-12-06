@@ -1,0 +1,139 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to McHarbor",
+        "description": "In McHarbor, create an API key named \"Home Assistant\" with these permissions: {required}. Warning: containers.manage and stacks.manage also allow exec, creating containers and compose edits in McHarbor. A key with only the view permissions is enough for monitoring.",
+        "data": {
+          "url": "McHarbor URL",
+          "api_key": "API key",
+          "verify_ssl": "Verify SSL certificate"
+        },
+        "data_description": {
+          "url": "For example {example_url}",
+          "verify_ssl": "Turn this off only for a self-signed certificate you trust."
+        }
+      },
+      "environments": {
+        "title": "Choose environments",
+        "description": "Pick the environments Home Assistant should follow.",
+        "data": {
+          "environments": "Environments"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate McHarbor",
+        "description": "The API key for {url} was rejected. Enter a new key with these permissions: {required}. Warning: containers.manage and stacks.manage also allow exec, creating containers and compose edits in McHarbor. A key with only the view permissions is enough for monitoring.",
+        "data": {
+          "api_key": "API key"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure McHarbor",
+        "description": "Change the address of this McHarbor instance. The API key stays as it is.",
+        "data": {
+          "url": "McHarbor URL",
+          "verify_ssl": "Verify SSL certificate"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to McHarbor. Check the URL and that the server is running.",
+      "invalid_auth": "McHarbor rejected the API key.",
+      "invalid_url": "Enter a full URL that starts with http:// or https:// and has no user name, password, query or fragment.",
+      "unsupported_version": "McHarbor {version} is too old. Version {minimum} or newer is required.",
+      "missing_permissions": "The API key lacks these permissions: {permissions}.",
+      "key_too_broad": "This API key is too broad. On commercial installs the key must be narrow. Allowed permissions: {allowed}.",
+      "no_environments_selected": "Select at least one environment.",
+      "unknown": "Unexpected error. Check the Home Assistant log."
+    },
+    "abort": {
+      "already_configured": "This McHarbor instance is already configured.",
+      "no_environments": "This API key cannot see any environment. Grant it access to at least one and try again.",
+      "wrong_instance": "The URL or key belongs to a different McHarbor instance.",
+      "reauth_successful": "Reauthentication succeeded.",
+      "reconfigure_successful": "Reconfiguration succeeded."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": { "name": "Connected" }
+    },
+    "button": {
+      "restart": { "name": "Restart" }
+    },
+    "sensor": {
+      "containers_running": { "name": "Containers running" },
+      "firing_alerts": { "name": "Firing alerts" },
+      "status": {
+        "name": "Status",
+        "state": {
+          "running": "Running",
+          "partial": "Partial",
+          "stopped": "Stopped",
+          "unknown": "Unknown"
+        }
+      },
+      "state": {
+        "name": "State",
+        "state": {
+          "created": "Created",
+          "running": "Running",
+          "paused": "Paused",
+          "restarting": "Restarting",
+          "removing": "Removing",
+          "exited": "Exited",
+          "dead": "Dead",
+          "unknown": "Unknown"
+        },
+        "state_attributes": {
+          "health": { "name": "Health" }
+        }
+      },
+      "cpu": { "name": "CPU" },
+      "memory": { "name": "Memory" }
+    },
+    "switch": {
+      "running": { "name": "Running" }
+    },
+    "update": {
+      "update": { "name": "Update" }
+    }
+  },
+  "exceptions": {
+    "permission_denied": {
+      "message": "The McHarbor API key lacks the permission {permission}."
+    },
+    "action_failed": {
+      "message": "McHarbor could not run the action. Check the Home Assistant log."
+    }
+  },
+  "issues": {
+    "key_too_broad": {
+      "title": "McHarbor API key has more access than needed",
+      "description": "The API key used by Home Assistant holds permissions beyond what this integration needs: {extra}. Create a narrower key in McHarbor and use it to reauthenticate the integration."
+    },
+    "key_too_broad_commercial": {
+      "title": "McHarbor API key is too broad for a commercial install",
+      "description": "The API key used by Home Assistant holds more permissions than allowed on a commercial McHarbor install, so the integration did not start. Create a key with only the permissions the integration lists and use it to reauthenticate."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "McHarbor options",
+        "data": {
+          "environments": "Environments",
+          "update_interval_hours": "Update check interval (hours)",
+          "alert_notifications": "Alert notifications"
+        },
+        "data_description": {
+          "update_interval_hours": "How often to check for image updates. Minimum 1 hour."
+        }
+      }
+    },
+    "error": {
+      "no_environments_selected": "Select at least one environment."
+    }
+  }
+}
