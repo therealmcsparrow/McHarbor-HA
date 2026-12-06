@@ -1,0 +1,14 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "connected": { "default": "mdi:lan-connect", "state": { "off": "mdi:lan-disconnect" } }
+    },
+    "sensor": {
+      "containers_running": { "default": "mdi:docker" },
+      "status": { "default": "mdi:layers-triple" },
+      "state": { "default": "mdi:cube-outline" },
+      "cpu": { "default": "mdi:cpu-64-bit" },
+      "memory": { "default": "mdi:memory" }
+    }
+  }
+}

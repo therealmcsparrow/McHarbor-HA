@@ -1,0 +1,139 @@
+"""Helpers to set up the integration with a mocked client."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.mcharbor.api.client import McHarborClient
+from custom_components.mcharbor.api.models import (
+    Container,
+    ContainerStats,
+    Environment,
+    Permissions,
+    Stack,
+)
+from custom_components.mcharbor.config_flow import ValidationResult
+from custom_components.mcharbor.const import (
+    CONF_API_KEY,
+    CONF_ENVIRONMENTS,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+)
+from custom_components.mcharbor.policy import Verdict
+
+IID = "inst-1"
+PROJECT = "com.docker.compose.project"
+NARROW = Permissions(
+    permissions=frozenset({"environments.view", "containers.view", "stacks.view", "events.view"}),
+    wildcard=False,
+    environments={},
+)
+API_KEY = "secret-key-123"
+
+
+def env(env_id="1", name="Local", agent_status=None, active=True) -> Environment:
+    return Environment(id=env_id, name=name, is_active=active, agent_status=agent_status)
+
+
+def container(
+    name, state="running", stack="media", status=None, cid=None
+) -> Container:
+    return Container(
+        id=cid or f"id-{name}",
+        name=name,
+        image="img",
+        state=state,
+        status=status or ("Up 2 hours" if state == "running" else "Exited (0)"),
+        labels={PROJECT: stack} if stack else {},
+        stack_name=stack,
+        protected=False,
+    )
+
+
+def stack(name="media", status="running") -> Stack:
+    return Stack(
+        id=name,
+        name=name,
+        environment_id="1",
+        status=status,
+        type="compose",
+        services=(),
+        protected=False,
+    )
+
+
+def make_client(envs=None, containers=None, stacks=None) -> AsyncMock:
+    client = AsyncMock(spec=McHarborClient)
+    client.get_environments.return_value = envs if envs is not None else [env()]
+    client.get_containers.return_value = (
+        containers
+        if containers is not None
+        else [container("plex"), container("standalone", stack=None)]
+    )
+    client.get_stacks.return_value = stacks if stacks is not None else [stack()]
+    client.get_container_stats.return_value = {
+        "id-plex": ContainerStats(id="id-plex", cpu_percent=12.5, mem_percent=33.0),
+    }
+    return client
+
+
+def result(envs=None, perms=NARROW, verdict=Verdict.OK, tier="homelab") -> ValidationResult:
+    return ValidationResult(
+        instance_id=IID,
+        version="2026.11.2",
+        permissions=perms,
+        tier=tier,
+        verdict=verdict,
+        environments=envs if envs is not None else [env()],
+    )
+
+
+def make_entry(selected=("1",)) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=IID,
+        data={CONF_URL: "http://mcharbor.local", CONF_API_KEY: API_KEY, CONF_VERIFY_SSL: True},
+        options={CONF_ENVIRONMENTS: list(selected)},
+    )
+
+
+def pre_enable(hass, entry, platform, unique_suffix, object_id) -> None:
+    """Pre-register an entity as enabled so the platform adds it on setup."""
+    er.async_get(hass).async_get_or_create(
+        platform,
+        DOMAIN,
+        f"{IID}_{unique_suffix}",
+        config_entry=entry,
+        suggested_object_id=object_id,
+        disabled_by=None,
+    )
+
+
+@contextmanager
+def patched(client, validation=None, validate_side_effect=None):
+    """Patch the client class, validate_connection and the SSE listener."""
+    listener = MagicMock()
+    listener.start = MagicMock()
+    listener.stop = AsyncMock()
+    validate = AsyncMock(return_value=validation or result(), side_effect=validate_side_effect)
+    with (
+        patch("custom_components.mcharbor.McHarborClient", return_value=client),
+        patch("custom_components.mcharbor.validate_connection", validate),
+        patch("custom_components.mcharbor.EventListener", return_value=listener) as listener_cls,
+        patch("custom_components.mcharbor.async_get_clientsession"),
+    ):
+        yield MagicMock(listener=listener, listener_cls=listener_cls, validate=validate)
+
+
+async def setup(hass, entry, client, **kw):
+    """Set up the entry; returns the patch handles (patches end with the call)."""
+    entry.add_to_hass(hass)
+    with patched(client, **kw) as handles:
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return handles

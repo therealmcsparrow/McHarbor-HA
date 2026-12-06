@@ -2,10 +2,209 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+from .api.client import McHarborClient
+from .api.models import Environment, Permissions
+from .approvals import ApprovalTracker
+from .config_flow import (
+    CannotConnect,
+    InvalidAuth,
+    KeyTooBroad,
+    MissingPermissions,
+    UnsupportedVersion,
+    ValidationResult,
+    validate_connection,
+)
+from .const import (
+    ALLOWED_PERMISSIONS,
+    CONF_API_KEY,
+    CONF_ENVIRONMENTS,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+    USER_AGENT,
+)
+from .coordinator import EnvironmentCoordinator
+from .entity import environment_device, instance_device
+from .live import EventListener
+from .policy import Verdict
+
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
+
+ISSUE_KEY_TOO_BROAD = "key_too_broad"
+ISSUE_KEY_TOO_BROAD_COMMERCIAL = "key_too_broad_commercial"
+_MAX_PLACEHOLDER_LEN = 200
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up McHarbor from a config entry (stub)."""
+@dataclass
+class McHarborData:
+    """Runtime data of one config entry."""
+
+    client: McHarborClient
+    instance_id: str
+    version: str
+    permissions: Permissions
+    environments: dict[str, EnvironmentCoordinator]
+    # Environment objects as listed at setup; used for device names even when a
+    # coordinator has no data yet.
+    environment_info: dict[str, Environment] = field(default_factory=dict)
+    listeners: list[EventListener] = field(default_factory=list)
+    # Tasks 11 and 13 tighten these two types.
+    updates: dict[str, Any] = field(default_factory=dict)
+    alerts: Any | None = None
+    approvals: ApprovalTracker = field(default_factory=ApprovalTracker)
+
+
+type McHarborConfigEntry = ConfigEntry[McHarborData]
+
+
+def _issue_id(entry: ConfigEntry, key: str) -> str:
+    return f"{key}_{entry.entry_id}"
+
+
+def _extra_permissions(perms: Permissions) -> str:
+    """Names of permissions outside the allowlist (never the key itself)."""
+    allowed = set(ALLOWED_PERMISSIONS)
+    extra = set(perms.permissions) - allowed
+    for env_perms in perms.environments.values():
+        extra |= set(env_perms) - allowed
+    names = sorted(extra)
+    if perms.wildcard:
+        names.insert(0, "*")
+    text = ", ".join(names) or "-"
+    if len(text) > _MAX_PLACEHOLDER_LEN:
+        text = text[: _MAX_PLACEHOLDER_LEN - 1] + "…"
+    return text
+
+
+def _delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    for key in (ISSUE_KEY_TOO_BROAD, ISSUE_KEY_TOO_BROAD_COMMERCIAL):
+        ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, key))
+
+
+def _apply_verdict(hass: HomeAssistant, entry: ConfigEntry, result: ValidationResult) -> None:
+    if result.verdict is Verdict.WARN:
+        ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, ISSUE_KEY_TOO_BROAD_COMMERCIAL))
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            _issue_id(entry, ISSUE_KEY_TOO_BROAD),
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_KEY_TOO_BROAD,
+            translation_placeholders={"extra": _extra_permissions(result.permissions)},
+        )
+    else:
+        _delete_issues(hass, entry)
+
+
+def _refuse_commercial(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, ISSUE_KEY_TOO_BROAD))
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        _issue_id(entry, ISSUE_KEY_TOO_BROAD_COMMERCIAL),
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=ISSUE_KEY_TOO_BROAD_COMMERCIAL,
+    )
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:
+    """Set up McHarbor from a config entry."""
+    url = entry.data[CONF_URL]
+    api_key = entry.data[CONF_API_KEY]
+    verify_ssl = entry.data[CONF_VERIFY_SSL]
+
+    try:
+        result = await validate_connection(hass, url, api_key, verify_ssl)
+    except InvalidAuth as err:
+        raise ConfigEntryAuthFailed("API key rejected") from err
+    except CannotConnect as err:
+        raise ConfigEntryNotReady("Cannot connect to McHarbor") from err
+    except UnsupportedVersion as err:
+        raise ConfigEntryError("McHarbor version is not supported") from err
+    except MissingPermissions as err:
+        raise ConfigEntryError("API key lacks required permissions") from err
+    except KeyTooBroad as err:
+        _refuse_commercial(hass, entry)
+        raise ConfigEntryError("API key is too broad for this install") from err
+    if result.verdict is Verdict.REFUSE:
+        _refuse_commercial(hass, entry)
+        raise ConfigEntryError("API key is too broad for this install")
+    _apply_verdict(hass, entry, result)
+
+    session = async_get_clientsession(hass, verify_ssl=verify_ssl)
+    client = McHarborClient(session, url, api_key, verify_ssl=verify_ssl, user_agent=USER_AGENT)
+
+    listed = {e.id: e for e in result.environments}
+    coordinators: dict[str, EnvironmentCoordinator] = {}
+    for env_id in entry.options.get(CONF_ENVIRONMENTS, []):
+        environment = listed.get(env_id)
+        if environment is None:
+            _LOGGER.warning("Environment %s is no longer available and is skipped", env_id)
+            continue
+        coordinators[env_id] = EnvironmentCoordinator(hass, entry, client, environment)
+
+    data = McHarborData(
+        client=client,
+        instance_id=result.instance_id,
+        version=result.version,
+        permissions=result.permissions,
+        environments=coordinators,
+        environment_info={env_id: listed[env_id] for env_id in coordinators},
+    )
+    entry.runtime_data = data
+
+    for env_id, coordinator in coordinators.items():
+        try:
+            await coordinator.async_config_entry_first_refresh()
+        except ConfigEntryNotReady as err:
+            # Only this environment is unavailable; its coordinator keeps retrying.
+            _LOGGER.warning(
+                "Environment %s is not ready (%s), will retry", env_id, type(err).__name__
+            )
+
+    # Devices the entities hang off must exist before the platforms add children.
+    device_registry = dr.async_get(hass)
+    device_registry.async_get_or_create(config_entry_id=entry.entry_id, **instance_device(data))
+    for environment in data.environment_info.values():
+        device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id, **environment_device(data, environment)
+        )
+
+    for coordinator in coordinators.values():
+        listener = EventListener(hass, client, coordinator)
+        data.listeners.append(listener)
+        listener.start()
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:
+    """Unload a config entry: listeners, coordinators, then platforms."""
+    data = entry.runtime_data
+    for listener in data.listeners:
+        await listener.stop()
+    for coordinator in data.environments.values():
+        await coordinator.async_shutdown()
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:
+    """Drop the repair issues of a removed entry."""
+    _delete_issues(hass, entry)

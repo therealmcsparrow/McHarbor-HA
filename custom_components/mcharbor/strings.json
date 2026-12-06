@@ -55,6 +55,51 @@
       "reconfigure_successful": "Reconfiguration succeeded."
     }
   },
+  "entity": {
+    "binary_sensor": {
+      "connected": { "name": "Connected" }
+    },
+    "sensor": {
+      "containers_running": { "name": "Containers running" },
+      "status": {
+        "name": "Status",
+        "state": {
+          "running": "Running",
+          "partial": "Partial",
+          "stopped": "Stopped",
+          "unknown": "Unknown"
+        }
+      },
+      "state": {
+        "name": "State",
+        "state": {
+          "created": "Created",
+          "running": "Running",
+          "paused": "Paused",
+          "restarting": "Restarting",
+          "removing": "Removing",
+          "exited": "Exited",
+          "dead": "Dead",
+          "unknown": "Unknown"
+        },
+        "state_attributes": {
+          "health": { "name": "Health" }
+        }
+      },
+      "cpu": { "name": "CPU" },
+      "memory": { "name": "Memory" }
+    }
+  },
+  "issues": {
+    "key_too_broad": {
+      "title": "McHarbor API key has more access than needed",
+      "description": "The API key used by Home Assistant holds permissions beyond what this integration needs: {extra}. Create a narrower key in McHarbor and use it to reauthenticate the integration."
+    },
+    "key_too_broad_commercial": {
+      "title": "McHarbor API key is too broad for a commercial install",
+      "description": "The API key used by Home Assistant holds more permissions than allowed on a commercial McHarbor install, so the integration did not start. Create a key with only the permissions the integration lists and use it to reauthenticate."
+    }
+  },
   "options": {
     "step": {
       "init": {
