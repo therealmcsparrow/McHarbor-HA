@@ -169,40 +169,59 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
     )
     entry.runtime_data = data
 
-    for env_id, coordinator in coordinators.items():
-        try:
-            await coordinator.async_config_entry_first_refresh()
-        except ConfigEntryNotReady as err:
-            # Only this environment is unavailable; its coordinator keeps retrying.
-            _LOGGER.warning(
-                "Environment %s is not ready (%s), will retry", env_id, type(err).__name__
+    try:
+        for env_id, coordinator in coordinators.items():
+            try:
+                await coordinator.async_config_entry_first_refresh()
+            except ConfigEntryNotReady as err:
+                # Only this environment is unavailable; its coordinator keeps retrying.
+                _LOGGER.warning(
+                    "Environment %s is not ready (%s), will retry", env_id, type(err).__name__
+                )
+
+        # Devices the entities hang off must exist before the platforms add children.
+        device_registry = dr.async_get(hass)
+        device_registry.async_get_or_create(
+            config_entry_id=entry.entry_id, **instance_device(data)
+        )
+        for environment in data.environment_info.values():
+            device_registry.async_get_or_create(
+                config_entry_id=entry.entry_id, **environment_device(data, environment)
             )
 
-    # Devices the entities hang off must exist before the platforms add children.
-    device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(config_entry_id=entry.entry_id, **instance_device(data))
-    for environment in data.environment_info.values():
-        device_registry.async_get_or_create(
-            config_entry_id=entry.entry_id, **environment_device(data, environment)
-        )
+        for coordinator in coordinators.values():
+            listener = EventListener(hass, client, coordinator)
+            data.listeners.append(listener)
+            listener.start()
 
-    for coordinator in coordinators.values():
-        listener = EventListener(hass, client, coordinator)
-        data.listeners.append(listener)
-        listener.start()
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        # Setup failed (including reauth): nothing may keep running.
+        await _async_cleanup(data)
+        raise
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:
-    """Unload a config entry: listeners, coordinators, then platforms."""
-    data = entry.runtime_data
+async def _async_cleanup(data: McHarborData) -> None:
+    """Stop listeners, then shut down coordinators; one failure never skips the rest."""
     for listener in data.listeners:
-        await listener.stop()
+        try:
+            await listener.stop()
+        except Exception as err:  # noqa: BLE001 - keep cleaning up
+            _LOGGER.warning("Stopping an event listener failed (%s)", type(err).__name__)
     for coordinator in data.environments.values():
-        await coordinator.async_shutdown()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+        try:
+            await coordinator.async_shutdown()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Shutting down a coordinator failed (%s)", type(err).__name__)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:
+    """Unload platforms first; only then stop listeners and coordinators."""
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await _async_cleanup(entry.runtime_data)
+    return unloaded
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:

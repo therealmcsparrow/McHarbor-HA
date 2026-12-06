@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
@@ -24,6 +26,7 @@ from tests._setup import (
     env,
     make_client,
     make_entry,
+    patched,
     result,
     setup,
 )
@@ -168,7 +171,7 @@ async def test_unload_stops_listeners(hass):
     await hass.async_block_till_done()
     handles.listener.stop.assert_awaited_once()
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert coordinator.update_interval is not None  # object still usable, no exceptions
+    assert coordinator._shutdown_requested
 
 
 async def test_remove_entry_deletes_issues(hass):
@@ -178,3 +181,57 @@ async def test_remove_entry_deletes_issues(hass):
     assert ir.async_get(hass).async_get_issue(
         DOMAIN, f"key_too_broad_commercial_{entry.entry_id}"
     ) is None
+
+
+async def test_setup_failure_cleans_up(hass):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    with patched(make_client()) as handles, patch.object(
+        hass.config_entries, "async_forward_entry_setups", side_effect=RuntimeError("boom")
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    handles.listener.stop.assert_awaited_once()
+    assert entry.runtime_data.environments["1"]._shutdown_requested
+
+
+async def test_unload_order_platforms_first(hass):
+    entry = make_entry()
+    handles = await setup(hass, entry, make_client())
+    coordinator = entry.runtime_data.environments["1"]
+    order: list[str] = []
+    real = hass.config_entries.async_unload_platforms
+
+    async def unload_platforms(*args, **kwargs):
+        order.append("platforms")
+        return await real(*args, **kwargs)
+
+    async def stop():
+        order.append(f"stop:{coordinator._shutdown_requested}")
+
+    handles.listener.stop.side_effect = stop
+    with patch.object(hass.config_entries, "async_unload_platforms", unload_platforms):
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert order == ["platforms", "stop:False"]
+    assert coordinator._shutdown_requested
+
+
+async def test_unload_continues_when_stop_raises(hass):
+    entry = make_entry(selected=("1", "2"))
+    client = make_client(envs=[env("1"), env("2", "Edge")])
+    handles = await setup(hass, entry, client, validation=result(envs=[env("1"), env("2", "Edge")]))
+    coordinators = list(entry.runtime_data.environments.values())
+    handles.listener.stop.side_effect = RuntimeError("secret detail")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert handles.listener.stop.await_count == 2
+    assert all(c._shutdown_requested for c in coordinators)
+
+
+async def test_unload_platform_failure_stops_nothing(hass):
+    entry = make_entry()
+    handles = await setup(hass, entry, make_client())
+    with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
+        await hass.config_entries.async_unload(entry.entry_id)
+    handles.listener.stop.assert_not_awaited()
+    assert not entry.runtime_data.environments["1"]._shutdown_requested

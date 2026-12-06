@@ -139,3 +139,20 @@ async def test_vanished_container_unavailable(hass):
     await entry.runtime_data.environments["1"].async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get("sensor.plex_state").state == "unavailable"
+
+
+async def test_container_waits_for_its_stack_then_parents_to_it(hass):
+    client = make_client(containers=[container("plex")], stacks=[])
+    entry = make_entry()
+    await setup(hass, entry, client)
+    devices = dr.async_get(hass)
+    ident = (DOMAIN, f"{IID}_1_container_plex")
+    assert devices.async_get_device_by_identifier(ident, entry.entry_id) is None
+
+    client.get_stacks.return_value = [stack()]
+    await entry.runtime_data.environments["1"].async_refresh()
+    await hass.async_block_till_done()
+    plex = devices.async_get_device_by_identifier(ident, entry.entry_id)
+    media = devices.async_get_device_by_identifier((DOMAIN, f"{IID}_stack_media"), entry.entry_id)
+    assert plex is not None
+    assert plex.via_device_id == media.id

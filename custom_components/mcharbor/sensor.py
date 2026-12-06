@@ -81,6 +81,10 @@ def _track_new_objects(
                 devices.async_get_or_create(config_entry_id=entry.entry_id, **device)
                 new.append(StackStatusSensor(coordinator, device, name))
         for name, container in snapshot.containers.items():
+            if container.stack_name and container.stack_name not in snapshot.stacks:
+                # Its stack has not arrived yet; adding now would parent it to the
+                # environment for good. A later update adds it under the stack.
+                continue
             if (key := f"container:{name}") not in seen:
                 seen.add(key)
                 device = container_device(data, env_id, container)
