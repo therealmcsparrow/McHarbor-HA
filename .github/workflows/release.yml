@@ -1,7 +1,7 @@
 name: Release
 
-# Runs when a version tag is pushed. It builds the integration zip, attests it,
-# then creates the release for the existing tag. It never creates or moves tags.
+# Runs when a calendar-version tag (YEAR.MONTH.RELEASE, for example 2026.12.1)
+# is pushed. It builds the integration zip, attests it, then creates the release for the existing tag. It never creates or moves tags.
 on:
   push:
     tags:
@@ -30,8 +30,8 @@ jobs:
       - name: Check tag format
         run: |
           set -euo pipefail
-          if ! printf '%s' "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(b[0-9]+)?$'; then
-            echo "::error::Tag is not a version (MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCHbN for a beta)"
+          if ! printf '%s' "$TAG" | grep -Eq '^20[0-9]{2}\.(1[0-2]|[1-9])\.[1-9][0-9]*(b[1-9][0-9]*)?$'; then
+            echo "::error::Tag is not a calendar version (YEAR.MONTH.RELEASE such as 2026.12.1, no leading zeros, or YEAR.MONTH.RELEASEbN for a beta)"
             exit 1
           fi
 

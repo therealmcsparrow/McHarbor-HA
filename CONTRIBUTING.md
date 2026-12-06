@@ -38,7 +38,7 @@ The Validate and Tests workflows run on every push and pull request; Validate al
 
 Keep these rules in mind when you change the integration folder:
 
--   The `version` in `manifest.json` matches the release tag.
+-   Versions are calendar versions, YEAR.MONTH.RELEASE with no leading zeros: `2026.12.1` is the first release in December 2026, `2026.12.2` the next. A beta adds `bN`, for example `2026.12.2b1`. The `version` in `manifest.json` matches the release tag.
 -   Text in `strings.json` and `translations/en.json` must not contain URLs; pass them as description placeholders instead.
 -   The API key must never appear in logs, exceptions, diagnostics, entity attributes or `repr`.
 
