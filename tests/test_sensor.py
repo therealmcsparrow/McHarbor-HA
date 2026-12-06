@@ -141,13 +141,16 @@ async def test_vanished_container_unavailable(hass):
     assert hass.states.get("sensor.plex_state").state == "unavailable"
 
 
-async def test_container_waits_for_its_stack_then_parents_to_it(hass):
+async def test_container_seen_before_its_stack_is_reparented_to_it(hass):
     client = make_client(containers=[container("plex")], stacks=[])
     entry = make_entry()
     await setup(hass, entry, client)
     devices = dr.async_get(hass)
     ident = (DOMAIN, f"{IID}_1_container_plex")
-    assert devices.async_get_device_by_identifier(ident, entry.entry_id) is None
+    env_dev = devices.async_get_device_by_identifier((DOMAIN, f"{IID}_1"), entry.entry_id)
+    first = devices.async_get_device_by_identifier(ident, entry.entry_id)
+    assert first is not None
+    assert first.via_device_id == env_dev.id
 
     client.get_stacks.return_value = [stack()]
     await entry.runtime_data.environments["1"].async_refresh()
@@ -156,3 +159,20 @@ async def test_container_waits_for_its_stack_then_parents_to_it(hass):
     media = devices.async_get_device_by_identifier((DOMAIN, f"{IID}_stack_media"), entry.entry_id)
     assert plex is not None
     assert plex.via_device_id == media.id
+
+
+async def test_container_whose_stack_is_never_listed_stays_under_environment(hass):
+    client = make_client(containers=[container("plex")], stacks=[])
+    entry = make_entry()
+    await setup(hass, entry, client)
+    await entry.runtime_data.environments["1"].async_refresh()
+    await hass.async_block_till_done()
+    devices = dr.async_get(hass)
+    env_dev = devices.async_get_device_by_identifier((DOMAIN, f"{IID}_1"), entry.entry_id)
+    plex = devices.async_get_device_by_identifier(
+        (DOMAIN, f"{IID}_1_container_plex"), entry.entry_id
+    )
+    assert plex.via_device_id == env_dev.id
+    assert er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{IID}_1_container_plex_state"
+    )

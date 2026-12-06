@@ -17,6 +17,8 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import McHarborConfigEntry, McHarborData
+from .api.models import Container
+from .const import DOMAIN
 from .coordinator import EnvironmentCoordinator
 from .entity import McHarborEntity, container_device, environment_device, stack_device
 
@@ -64,7 +66,25 @@ def _track_new_objects(
 ) -> Callable[[], None]:
     """Add entities for stacks and containers not seen yet; returns the unsubscribe."""
     seen: set[str] = set()
+    under_stack: set[str] = set()  # containers already confirmed under their stack
     devices = dr.async_get(hass)
+
+    def _reparent(container: Container, name: str) -> None:
+        """Move a container seen before its stack from the environment to the stack."""
+        entry_id = entry.entry_id
+        stack_dev = devices.async_get_device_by_identifier(
+            (DOMAIN, f"{data.instance_id}_stack_{container.stack_name}"), entry_id
+        )
+        if stack_dev is None:
+            return
+        own = devices.async_get_device_by_identifier(
+            (DOMAIN, f"{data.instance_id}_{env_id}_container_{name}"), entry_id
+        )
+        if own is None:
+            return  # entities not added yet; try again on the next update
+        if own.via_device_id != stack_dev.id:
+            devices.async_update_device(own.id, via_device_id=stack_dev.id)
+        under_stack.add(name)
 
     @callback
     def _add_new() -> None:
@@ -81,10 +101,6 @@ def _track_new_objects(
                 devices.async_get_or_create(config_entry_id=entry.entry_id, **device)
                 new.append(StackStatusSensor(coordinator, device, name))
         for name, container in snapshot.containers.items():
-            if container.stack_name and container.stack_name not in snapshot.stacks:
-                # Its stack has not arrived yet; adding now would parent it to the
-                # environment for good. A later update adds it under the stack.
-                continue
             if (key := f"container:{name}") not in seen:
                 seen.add(key)
                 device = container_device(data, env_id, container)
@@ -95,6 +111,8 @@ def _track_new_objects(
                         ContainerStatsSensor(coordinator, device, name, "memory"),
                     ]
                 )
+            elif container.stack_name and name not in under_stack:
+                _reparent(container, name)
         if new:
             async_add_entities(new)
 
