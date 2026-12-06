@@ -6,7 +6,7 @@ Security fixes go to the latest release of this integration.
 
 ## Report a vulnerability
 
-Email `security@<TBD by CEO>`.
+Report it privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability** ([direct link](https://github.com/therealmcsparrow/McHarbor-HA/security/advisories/new)).
 
 Please do not open a public issue for a security problem. Include:
 
