@@ -219,8 +219,9 @@ async def test_resume_on_start_recreates_tracking(hass, freezer):
         ("pending",), ("approved",)]
     notes = async_get_persistent_notifications(hass)
     assert "POST media" in notes[NID]["message"]
-    assert "mcharbor_approval_appr-2" in notes
-    assert "\n" not in notes["mcharbor_approval_appr-2"]["message"].split("waiting")[0]
+    appr2 = notes["mcharbor_approval_appr-2"]["message"]
+    assert MSG_APPROVED_MANUAL in appr2
+    assert "\n" not in appr2.split("\n\n")[0]
     assert entry.runtime_data.approvals.pending_for(SWITCH) == "appr-1"
     assert _pending_attr(hass) == "appr-1"
     client.get_approval.return_value = _approval("executed")
@@ -290,3 +291,108 @@ async def test_notification_text_is_sanitized(hass):
     assert "A" * 101 not in msg
     with patch("custom_components.mcharbor.approvals.MAX_TEXT", 5):
         assert _clean("abcdefgh\nij") == "abcde"
+
+
+async def test_resume_approved_never_executes(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    client.get_my_approvals.side_effect = lambda status: (
+        [_approval("approved")] if status == "approved" else []
+    )
+    client.get_my_approvals.reset_mock()
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    note = async_get_persistent_notifications(hass)[NID]["message"]
+    assert MSG_APPROVED_MANUAL in note
+    assert "waiting for approval" not in note
+    assert events == []
+    assert _pending_attr(hass) is None
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_not_awaited()
+    client.get_approval.assert_not_awaited()
+
+
+async def test_duplicate_track_ignored(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("denied")
+    await _tick(hass, freezer)
+    count = len(events)
+    tracker = entry.runtime_data.approvals
+    coordinator = entry.runtime_data.environments["1"]
+    tracker.track(_hold(), label="again", entity_id=SWITCH, coordinator=coordinator)
+    await hass.async_block_till_done()
+    assert len(events) == count
+    assert _pending_attr(hass) is None
+    assert "again" not in async_get_persistent_notifications(hass)[NID]["message"]
+
+
+async def test_resume_skips_finished(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("executed")
+    await _tick(hass, freezer)
+    count = len(events)
+    client.get_my_approvals.side_effect = lambda status: (
+        [_approval("pending")] if status == "pending" else []
+    )
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    assert len(events) == count
+    assert NID not in async_get_persistent_notifications(hass)
+    assert _pending_attr(hass) is None
+
+
+async def test_poll_error_then_expiry_not_assumed(hass, freezer):
+    """After a failed poll the last known status decides; an approved row never expires."""
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    expires = dt_util.utcnow() + timedelta(seconds=45)
+    client.get_approval.return_value = _approval("approved", expires=expires)
+    await _hold_action(hass, client, _hold(expires))
+    client.execute_approval.side_effect = None
+    await _tick(hass, freezer)  # approved -> executed once, keeps polling
+    client.get_approval.side_effect = McHarborConnectionError("down")
+    await _tick(hass, freezer)  # past expiry, but the last status was approved
+    assert all(e.data["state"] != "expired" for e in events)
+    assert _pending_attr(hass) == "appr-1"
+
+
+async def test_unexpected_error_does_not_leave_attribute_stuck(hass, freezer):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    with patch(
+        "custom_components.mcharbor.approvals.ApprovalTracker._on_approved",
+        side_effect=RuntimeError("boom"),
+    ):
+        await _tick(hass, freezer)
+    assert _pending_attr(hass) is None
+    assert events[-1].data["state"] == "failed"
+    assert entry.runtime_data.approvals.pending_for(SWITCH) is None
+
+
+async def test_resume_matches_container_environment(hass):
+    entry, client = await _setup(hass)
+    path = "/api/containers/id-plex/restart"
+    tracker = entry.runtime_data.approvals
+    ok = tracker._locate(_approval("pending", path=path, environment_id="1"))
+    assert ok[0] == "switch.plex_running"
+    other = tracker._locate(_approval("pending", path=path, environment_id="99"))
+    assert other == (None, None)
+
+
+async def test_event_action_is_capped_label(hass):
+    entry, client = await _setup(hass)
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    entry.runtime_data.approvals.track(
+        _hold(), label="Stop\nstack " + "B" * 300, entity_id=None,
+        coordinator=entry.runtime_data.environments["1"],
+    )
+    await hass.async_block_till_done()
+    action = events[-1].data["action"]
+    assert "\n" not in action and len(action) <= 100

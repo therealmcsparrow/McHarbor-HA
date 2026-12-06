@@ -39,6 +39,7 @@ MAX_TEXT = 100
 # Notification texts. Persistent notifications are not translated by HA.
 MSG_WAITING = "{label} is waiting for approval in McHarbor"
 MSG_APPROVED_MANUAL = "Approved: run it in McHarbor"
+MSG_LOST = "Tracking of {label} stopped unexpectedly. Check McHarbor"
 MSG_EXECUTING = "{label} is approved and is being run"
 MSG_FAILED = "{label} was approved, but running it failed. Check McHarbor"
 MSG_ENDED = {
@@ -92,6 +93,7 @@ class ApprovalTracker:
         self._client = client
         self._data = data
         self._tracked: dict[str, _Tracked] = {}
+        self._finished: set[str] = set()
         self._stopped = False
 
     # ---- public ---------------------------------------------------------
@@ -112,11 +114,18 @@ class ApprovalTracker:
         entity_id: str | None,
         coordinator: EnvironmentCoordinator | None,
     ) -> None:
-        if self._stopped or not hold.approval_id or hold.approval_id in self._tracked:
+        approval_id = hold.approval_id
+        if (
+            self._stopped
+            or not approval_id
+            or approval_id in self._tracked
+            or approval_id in self._finished
+        ):
             return
+        label = _clean(label)
         item = _Tracked(hold, label, entity_id, coordinator)
         self._tracked[hold.approval_id] = item
-        self._notify(item, MSG_WAITING.format(label=_escape(_clean(label))))
+        self._notify(item, MSG_WAITING.format(label=_escape(label)))
         self._fire(item, STATE_PENDING)
         self._entities_changed(item)
         item.task = self._entry.async_create_background_task(
@@ -134,9 +143,19 @@ class ApprovalTracker:
             for row in rows:
                 if not row.id:
                     continue
+                if self._stopped or row.id in self._finished or row.id in self._tracked:
+                    continue
                 entity_id, coordinator = self._locate(row)
-                hold = ApprovalHold(row.id, row.category, 0, row.expires_at)
                 label = _clean(f"{row.method} {row.resource_name}")
+                if status == "approved":
+                    # An execute may already have been tried before the restart, so
+                    # a resumed approved row is never executed here; the user does it.
+                    self._finished.add(row.id)
+                    item = _Tracked(ApprovalHold(row.id, row.category, 0, row.expires_at),
+                                    label, entity_id, coordinator)
+                    self._notify(item, f"{_escape(label)}\n\n{MSG_APPROVED_MANUAL}")
+                    continue
+                hold = ApprovalHold(row.id, row.category, 0, row.expires_at)
                 self.track(hold, label=label, entity_id=entity_id, coordinator=coordinator)
 
     async def stop(self) -> None:
@@ -153,26 +172,43 @@ class ApprovalTracker:
     async def _poll(self, item: _Tracked) -> None:
         approval_id = item.hold.approval_id
         interval = APPROVAL_POLL_INTERVAL.total_seconds()
-        while not item.ended and not self._stopped:
-            await asyncio.sleep(interval)
-            try:
-                approval: Approval | None = await self._client.get_approval(approval_id)
-            except Exception as err:  # noqa: BLE001 - keep polling
-                approval = None
-                if not item.error_logged:
-                    item.error_logged = True
-                    _LOGGER.warning("Polling approval failed (%s)", type(err).__name__)
-            status = approval.status if approval is not None else STATE_PENDING
-            expires = (approval.expires_at if approval else None) or item.hold.expires_at
+        last_status = STATE_PENDING  # last status the server really reported
+        try:
+            while not item.ended and not self._stopped:
+                await asyncio.sleep(interval)
+                try:
+                    approval: Approval | None = await self._client.get_approval(approval_id)
+                except Exception as err:  # noqa: BLE001 - keep polling
+                    approval = None
+                    if not item.error_logged:
+                        item.error_logged = True
+                        _LOGGER.warning("Polling approval failed (%s)", type(err).__name__)
+                if approval is not None:
+                    last_status = approval.status
+                status = last_status
+                expires = (approval.expires_at if approval else None) or item.hold.expires_at
 
-            if status == STATE_EXECUTED:
-                await self._finish(item, STATE_EXECUTED, dismiss=True, refresh=True)
-            elif status in MSG_ENDED:
-                await self._finish(item, status, message=MSG_ENDED[status])
-            elif status == STATE_PENDING and expires is not None and expires <= dt_util.utcnow():
-                await self._finish(item, "expired", message=MSG_ENDED["expired"])
-            elif status == "approved" and not item.execute_started:
-                await self._on_approved(item)
+                if approval is None:
+                    continue  # nothing new; expiry is judged only on a fresh answer
+                if status == STATE_EXECUTED:
+                    await self._finish(item, STATE_EXECUTED, dismiss=True, refresh=True)
+                elif status in MSG_ENDED:
+                    await self._finish(item, status, message=MSG_ENDED[status])
+                elif (
+                    status == STATE_PENDING
+                    and expires is not None
+                    and expires <= dt_util.utcnow()
+                ):
+                    await self._finish(item, "expired", message=MSG_ENDED["expired"])
+                elif status == "approved" and not item.execute_started:
+                    await self._on_approved(item)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Following an approval failed (%s)", type(err).__name__)
+        finally:
+            if not item.ended and not self._stopped:
+                await self._finish(item, STATE_FAILED, message=MSG_LOST)
 
     async def _on_approved(self, item: _Tracked) -> None:
         if not self._data.permissions.has(PERM_SELF_MANAGE):
@@ -198,6 +234,7 @@ class ApprovalTracker:
     ) -> None:
         item.ended = True
         approval_id = item.hold.approval_id
+        self._finished.add(approval_id)
         if self._tracked.get(approval_id) is item:
             del self._tracked[approval_id]
         if dismiss:
@@ -262,6 +299,8 @@ class ApprovalTracker:
             if kind == "stacks" and ref in snapshot.stacks:
                 unique_id = f"{iid}_stack_{ref}_running"
             elif kind == "containers":
+                if row.environment_id is not None and row.environment_id != env_id:
+                    continue
                 name = next((n for n, c in snapshot.containers.items() if c.id == ref), None)
                 if name is None:
                     continue
