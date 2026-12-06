@@ -162,11 +162,35 @@ async def test_offline_env_does_not_affect_other_env(hass):
 
 
 @pytest.mark.parametrize("exc", [McHarborConnectionError("x"), McHarborApiError("x", 500)])
-async def test_errors_raise_update_failed(hass, exc):
+@pytest.mark.parametrize("method", ["get_environments", "get_containers"])
+async def test_errors_raise_update_failed(hass, exc, method):
     client = _client()
-    client.get_stacks.side_effect = exc
+    getattr(client, method).side_effect = exc
     coord = _coord(hass, client)
     with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+@pytest.mark.parametrize("exc", [McHarborConnectionError("x"), McHarborApiError("x", 500)])
+async def test_stacks_failure_keeps_previous_stacks(hass, exc, caplog):
+    client = _client()
+    coord = _coord(hass, client)
+    coord.data = await coord._async_update_data()
+    client.get_stacks.side_effect = exc
+    data = await coord._async_update_data()
+    assert set(data.stacks) == {"media"}
+    assert set(data.containers) == {"web", "db"}
+    assert type(exc).__name__ in caplog.text
+
+    fresh = _coord(hass, client)
+    assert (await fresh._async_update_data()).stacks == {}
+
+
+async def test_auth_error_from_stacks_raises_auth_failed(hass):
+    client = _client()
+    client.get_stacks.side_effect = McHarborAuthError("nope")
+    coord = _coord(hass, client)
+    with pytest.raises(ConfigEntryAuthFailed):
         await coord._async_update_data()
 
 
@@ -262,6 +286,7 @@ async def test_interval_switches_with_stream(hass):
     coord.set_stream_connected(False)
     assert not coord.stream_connected
     assert coord.update_interval == FALLBACK_POLL_INTERVAL
+    await coord.async_shutdown()
 
 
 async def test_stacks_refresh_debounced(hass, freezer):
@@ -300,3 +325,33 @@ async def test_stacks_refresh_failure_keeps_data_and_logs_class_only(hass, freez
     assert "McHarborConnectionError" in caplog.text
     assert "secret-key-123" not in caplog.text
     await coord.async_shutdown()
+
+
+async def test_events_do_not_starve_scheduled_refresh(hass, freezer):
+    client = _client()
+    coord = _coord(hass, client)
+    await coord.async_refresh()
+    coord.async_add_listener(lambda: None)
+    base = client.get_environments.await_count
+    # Events arrive every 20 s, more often than the 30 s fallback interval.
+    for i in range(3):
+        freezer.tick(timedelta(seconds=20))
+        coord.apply_container_event(_event("stop" if i % 2 == 0 else "start"))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+    assert client.get_environments.await_count > base
+    await coord.async_shutdown()
+
+
+async def test_disconnect_requests_refresh_connect_does_not(hass):
+    coord = _coord(hass, _client())
+    coord.async_request_refresh = AsyncMock()
+    coord.set_stream_connected(False)  # unchanged
+    coord.set_stream_connected(True)
+    await hass.async_block_till_done()
+    coord.async_request_refresh.assert_not_awaited()
+    coord.set_stream_connected(True)  # unchanged
+    coord.set_stream_connected(False)
+    await hass.async_block_till_done()
+    coord.async_request_refresh.assert_awaited_once()
+    assert coord.update_interval == FALLBACK_POLL_INTERVAL

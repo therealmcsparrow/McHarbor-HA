@@ -98,8 +98,12 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
     # ---- stream state ---------------------------------------------------
 
     def set_stream_connected(self, connected: bool) -> None:
+        changed = connected != self.stream_connected
         self.stream_connected = connected
         self.update_interval = RESYNC_INTERVAL if connected else FALLBACK_POLL_INTERVAL
+        if changed and not connected:
+            # The pending timer still runs on the old interval; a refresh re-arms it.
+            self._track_refresh()
 
     # ---- polling --------------------------------------------------------
 
@@ -108,11 +112,19 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             environments = await self.client.get_environments()
             environment = next((e for e in environments if e.id == self.env_id), None)
             if environment is None:
-                raise UpdateFailed(f"environment {self.env_id} not found")
+                raise UpdateFailed(f"environment {self.env_id} not found") from None
             if not environment.connected:
-                raise UpdateFailed(f"environment {self.env_id} is not connected")
+                raise UpdateFailed(f"environment {self.env_id} is not connected") from None
             containers = await self.client.get_containers(self.env_id)
-            stacks = await self.client.get_stacks(self.env_id)
+            try:
+                stacks = await self.client.get_stacks(self.env_id)
+            except (McHarborConnectionError, McHarborApiError) as err:
+                _LOGGER.warning(
+                    "Stacks fetch for environment %s failed, keeping previous: %s",
+                    self.env_id,
+                    type(err).__name__,
+                )
+                stacks = list(self.data.stacks.values()) if self.data else []
             by_name = {c.name: c for c in containers}
             stats: dict[str, ContainerStats] = {}
             if self.stats_wanted:
@@ -140,7 +152,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
         if data is None or not isinstance(action, str):
             return
         if action in _REFRESH_ACTIONS:
-            self.hass.async_create_task(self.async_request_refresh())
+            self._track_refresh()
             return
 
         actor = payload.get("actor")
@@ -182,7 +194,16 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             if status != stack.status:
                 stacks = {**stacks, stack.name: replace(stack, status=status)}
 
-        self.async_set_updated_data(replace(data, containers=containers, stacks=stacks))
+        # Not async_set_updated_data: that re-arms the refresh timer, so a busy
+        # event stream would starve the periodic resync and stats refresh.
+        self.data = replace(data, containers=containers, stacks=stacks)
+        self.async_update_listeners()
+
+    def _track_refresh(self) -> None:
+        """Request a (debounced) refresh as a task HA tracks and cancels on unload."""
+        self.config_entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN}_{self.env_id}_refresh"
+        )
 
     @staticmethod
     def _match_container(data: EnvironmentData, name: object, cid: object) -> Container | None:
