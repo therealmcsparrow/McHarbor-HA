@@ -65,11 +65,34 @@ def _approval(status, expires=None, **kw) -> Approval:
     return Approval(**base)
 
 
-async def _setup(hass, perms=MANAGE):
+def _key(entry) -> str:
+    return f"mcharbor_approvals_{entry.entry_id}"
+
+
+def _seed(hass_storage, entry, ids) -> None:
+    hass_storage[_key(entry)] = {
+        "version": 1, "minor_version": 1, "key": _key(entry), "data": {"ids": list(ids)},
+    }
+
+
+def _stored(hass_storage, entry) -> list[str]:
+    return hass_storage[_key(entry)]["data"]["ids"]
+
+
+def _own(entry, *ids) -> None:
+    """Mark ids as created by HA after setup (setup's own resume already pruned storage)."""
+    entry.runtime_data.approvals._owned.update(ids)
+
+
+async def _setup(hass, perms=MANAGE, owned=(), hass_storage=None, listing=None):
     client = make_client()
     client.get_my_approvals.return_value = []
+    if listing is not None:
+        client.get_my_approvals.side_effect = listing
     client.get_approval.return_value = _approval("pending")
     entry = make_entry()
+    if owned:
+        _seed(hass_storage, entry, owned)
     await setup(hass, entry, client, validation=result(perms=perms))
     return entry, client
 
@@ -208,6 +231,7 @@ async def test_expires_at_stops_polling(hass, freezer):
 
 async def test_resume_on_start_recreates_tracking(hass, freezer):
     entry, client = await _setup(hass)
+    _own(entry, "appr-1", "appr-2")
     client.get_my_approvals.side_effect = lambda status: (
         [_approval("pending")] if status == "pending" else
         [_approval("approved", id="appr-2", resource_name="media\nx")]
@@ -232,6 +256,7 @@ async def test_resume_on_start_recreates_tracking(hass, freezer):
 
 async def test_resume_unknown_path_has_no_entity(hass):
     entry, client = await _setup(hass)
+    _own(entry, "appr-1")
     client.get_my_approvals.side_effect = lambda status: (
         [_approval("pending", path="/api/other/x")] if status == "pending" else []
     )
@@ -241,8 +266,8 @@ async def test_resume_unknown_path_has_no_entity(hass):
     assert _pending_attr(hass) is None
 
 
-async def test_resume_error_is_swallowed(hass):
-    entry, client = await _setup(hass)
+async def test_resume_error_is_swallowed(hass, hass_storage):
+    entry, client = await _setup(hass, owned=["appr-1"], hass_storage=hass_storage)
     client.get_my_approvals.side_effect = McHarborConnectionError("down")
     await entry.runtime_data.approvals.resume()
     assert async_get_persistent_notifications(hass) == {}
@@ -313,6 +338,7 @@ async def test_notification_text_is_sanitized(hass):
 
 async def test_resume_approved_never_executes(hass, freezer):
     entry, client = await _setup(hass)
+    _own(entry, "appr-1")
     events = async_capture_events(hass, EVENT_APPROVAL)
     client.get_my_approvals.side_effect = lambda status: (
         [_approval("approved")] if status == "approved" else []
@@ -402,6 +428,142 @@ async def test_resume_matches_container_environment(hass):
     assert ok[0] == "switch.plex_running"
     other = tracker._locate(_approval("pending", path=path, environment_id="99"))
     assert other == (None, None)
+
+
+async def test_resume_ignores_approvals_ha_did_not_create(hass, freezer):
+    """M5-H1: rows of the key's user that HA never requested are not tracked or notified."""
+    entry, client = await _setup(hass)
+    _own(entry, "appr-1")
+    events = async_capture_events(hass, EVENT_APPROVAL)
+    foreign = {"id": "appr-foreign", "path": "/api/stacks/prod-db/down"}
+    client.get_my_approvals.side_effect = lambda status: [
+        _approval(status, **foreign), _approval(status, id="appr-1"),
+    ]
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    notes = async_get_persistent_notifications(hass)
+    assert "mcharbor_approval_appr-foreign" not in notes
+    assert NID in notes
+    assert entry.runtime_data.approvals.tracked_count == 1
+    assert [e.data["approval_id"] for e in events] == ["appr-1"]
+    client.get_approval.return_value = _approval("approved", id="appr-foreign",
+                                                 path="/api/stacks/prod-db/down")
+    await _tick(hass, freezer)
+    assert {c.args for c in client.get_approval.await_args_list} == {("appr-1",)}
+    client.execute_approval.assert_not_awaited()
+
+
+async def test_resume_with_nothing_stored_asks_nothing(hass):
+    entry, client = await _setup(hass)
+    client.get_my_approvals.reset_mock()
+    client.get_my_approvals.side_effect = lambda status: [_approval(status)]
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    assert entry.runtime_data.approvals.tracked_count == 0
+    assert NID not in async_get_persistent_notifications(hass)
+
+
+async def test_track_persists_id_and_terminal_state_removes_it(hass, freezer, hass_storage):
+    entry, client = await _setup(hass, hass_storage=hass_storage)
+    await _hold_action(hass, client)
+    assert _stored(hass_storage, entry) == ["appr-1"]
+    client.get_approval.return_value = _approval("denied")
+    await _tick(hass, freezer)
+    assert _stored(hass_storage, entry) == []
+
+
+async def test_stored_ids_survive_unload(hass, hass_storage):
+    entry, client = await _setup(hass, hass_storage=hass_storage)
+    await _hold_action(hass, client)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _stored(hass_storage, entry) == ["appr-1"]
+
+
+async def test_resume_prunes_stored_ids_the_server_no_longer_lists(hass, hass_storage):
+    entry, client = await _setup(hass, owned=["appr-gone"], hass_storage=hass_storage)
+    client.get_my_approvals.side_effect = None
+    client.get_my_approvals.return_value = []
+    await entry.runtime_data.approvals.resume()
+    await hass.async_block_till_done()
+    assert _stored(hass_storage, entry) == []
+
+
+async def test_resume_does_not_prune_when_listing_failed(hass, hass_storage):
+    def down(status):
+        raise McHarborConnectionError("down")
+
+    entry, client = await _setup(
+        hass, owned=["appr-1"], hass_storage=hass_storage, listing=down
+    )
+    assert "appr-1" in entry.runtime_data.approvals._owned
+    assert _stored(hass_storage, entry) == ["appr-1"]
+
+
+async def test_resume_loads_stored_ids_from_storage(hass, hass_storage):
+    entry, client = await _setup(
+        hass,
+        owned=["appr-1"],
+        hass_storage=hass_storage,
+        listing=lambda status: (
+            [_approval("pending"), _approval("pending", id="appr-foreign")]
+            if status == "pending" else []
+        ),
+    )
+    notes = async_get_persistent_notifications(hass)
+    assert NID in notes
+    assert "mcharbor_approval_appr-foreign" not in notes
+    assert entry.runtime_data.approvals.tracked_count == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/stacks/media/down"),
+        ("POST", "/api/stacks/media/prune"),
+        ("POST", "/api/containers/prune"),
+        ("POST", "/api/containers/id-plex/exec"),
+        ("POST", "/api/containers/id-plex/kill"),
+        ("POST", "/api/containers/id-plex/up"),
+        ("POST", "/api/stacks/media/recreate"),
+        ("PUT", "/api/stacks/media"),
+        ("PUT", "/api/containers/id-plex/files/content"),
+        ("DELETE", "/api/containers/id-plex/files/content"),
+        ("GET", "/api/stacks/media/stop"),
+        ("POST", "/api/stacks/media/stop/extra"),
+        ("POST", "/api/stacks/stop"),
+        ("POST", "/api/other/media/stop"),
+        ("POST", "/x/api/stacks/media/stop"),
+    ],
+)
+async def test_approved_foreign_route_is_never_executed(hass, freezer, method, path):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved", method=method, path=path)
+    await _tick(hass, freezer)
+    client.execute_approval.assert_not_awaited()
+    assert MSG_APPROVED_MANUAL in async_get_persistent_notifications(hass)[NID]["message"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/stacks/media/up",
+        "/api/stacks/media/stop",
+        "/api/stacks/media/restart",
+        "/api/stacks/media/update?env=1",
+        "/api/containers/id-plex/start?env=1",
+        "/api/containers/id-plex/stop",
+        "/api/containers/id-plex/restart",
+        "/api/containers/id-plex/recreate",
+    ],
+)
+async def test_approved_own_route_is_executed(hass, freezer, path):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved", path=path)
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once_with("appr-1")
 
 
 async def test_event_action_is_capped_label(hass):

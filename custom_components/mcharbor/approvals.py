@@ -17,6 +17,7 @@ from urllib.parse import unquote
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api.client import McHarborClient, normalize_url
@@ -55,6 +56,28 @@ STATE_FAILED = "failed"
 
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~&])")
 _WHITESPACE = re.compile(r"\s+")
+
+STORAGE_VERSION = 1
+
+# The only routes the integration itself calls (see api/client.py). A held request is
+# replayed with `execute` only when it is exactly one of these; anything else
+# (down, prune, exec, file writes, ...) is left for the user to run in McHarbor.
+EXECUTABLE_ROUTES: dict[str, frozenset[str]] = {
+    "containers": frozenset({"start", "stop", "restart", "recreate"}),
+    "stacks": frozenset({"up", "stop", "restart", "update"}),
+}
+
+
+def is_executable_route(method: str, path: str) -> bool:
+    """True if a held request is one of the integration's own action routes."""
+    if method.upper() != "POST":
+        return False
+    parts = path.split("?", 1)[0].split("/")
+    # ["", "api", kind, ref, action]
+    if len(parts) != 5 or parts[0] != "" or parts[1] != "api":
+        return False
+    _, _, kind, ref, action = parts
+    return bool(ref) and action in EXECUTABLE_ROUTES.get(kind, frozenset())
 
 
 def _clean(text: str) -> str:
@@ -95,6 +118,14 @@ class ApprovalTracker:
         self._tracked: dict[str, _Tracked] = {}
         self._finished: set[str] = set()
         self._stopped = False
+        # Ids of approvals Home Assistant itself requested. Only these are ever resumed.
+        self._store: Store[dict[str, list[str]]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}_approvals_{entry.entry_id}"
+        )
+        self._owned: set[str] = set()
+        self._removed: set[str] = set()
+        self._loaded = False
+        self._load_lock = asyncio.Lock()
 
     # ---- public ---------------------------------------------------------
 
@@ -111,6 +142,24 @@ class ApprovalTracker:
         return None
 
     def track(
+        self,
+        hold: ApprovalHold,
+        *,
+        label: str,
+        entity_id: str | None,
+        coordinator: EnvironmentCoordinator | None,
+    ) -> None:
+        """Follow an approval Home Assistant just requested, and remember its id."""
+        approval_id = hold.approval_id
+        if self._stopped or not approval_id or approval_id in self._finished:
+            return
+        if approval_id not in self._tracked:
+            self._owned.add(approval_id)
+            self._removed.discard(approval_id)
+            self._persist()
+        self._start(hold, label=label, entity_id=entity_id, coordinator=coordinator)
+
+    def _start(
         self,
         hold: ApprovalHold,
         *,
@@ -137,16 +186,31 @@ class ApprovalTracker:
         )
 
     async def resume(self) -> None:
-        """Pick up approvals this key requested before a restart."""
+        """Pick up approvals Home Assistant itself requested before a restart.
+
+        The server lists every pending approval of the key's user, including ones
+        requested elsewhere. Those are ignored: only ids stored by `track` count.
+        """
+        try:
+            await self._load()
+        except Exception as err:  # noqa: BLE001 - never block start-up
+            _LOGGER.warning("Reading stored approvals failed (%s)", type(err).__name__)
+            return
+        if not self._owned:
+            return
+        seen: set[str] = set()
+        complete = True
         for status in ("pending", "approved"):
             try:
                 rows = await self._client.get_my_approvals(status)
             except Exception as err:  # noqa: BLE001 - never block start-up
                 _LOGGER.warning("Resuming %s approvals failed (%s)", status, type(err).__name__)
+                complete = False
                 continue
             for row in rows:
-                if not row.id:
+                if not row.id or row.id not in self._owned:
                     continue
+                seen.add(row.id)
                 if self._stopped or row.id in self._finished or row.id in self._tracked:
                     continue
                 entity_id, coordinator = self._locate(row)
@@ -155,12 +219,47 @@ class ApprovalTracker:
                     # An execute may already have been tried before the restart, so
                     # a resumed approved row is never executed here; the user does it.
                     self._finished.add(row.id)
+                    self._forget(row.id)
                     item = _Tracked(ApprovalHold(row.id, row.category, 0, row.expires_at),
                                     label, entity_id, coordinator)
                     self._notify(item, f"{_escape(label)}\n\n{MSG_APPROVED_MANUAL}")
                     continue
                 hold = ApprovalHold(row.id, row.category, 0, row.expires_at)
-                self.track(hold, label=label, entity_id=entity_id, coordinator=coordinator)
+                self._start(hold, label=label, entity_id=entity_id, coordinator=coordinator)
+        if complete and not self._stopped:
+            # Stored ids the server no longer lists as pending or approved are terminal.
+            for approval_id in self._owned - seen - set(self._tracked) - self._finished:
+                self._forget(approval_id)
+
+    async def _load(self) -> None:
+        async with self._load_lock:
+            if self._loaded:
+                return
+            stored = await self._store.async_load()
+            ids = stored.get("ids") if isinstance(stored, dict) else None
+            if isinstance(ids, list):
+                self._owned |= {i for i in ids if isinstance(i, str) and i} - self._removed
+            self._loaded = True
+
+    def _persist(self) -> None:
+        if self._stopped:
+            return
+        self._entry.async_create_background_task(
+            self._hass, self._save(), f"{DOMAIN}_approvals_save"
+        )
+
+    async def _save(self) -> None:
+        try:
+            await self._load()
+            await self._store.async_save({"ids": sorted(self._owned)})
+        except Exception as err:  # noqa: BLE001 - storage trouble must not break tracking
+            _LOGGER.warning("Saving approval ids failed (%s)", type(err).__name__)
+
+    def _forget(self, approval_id: str) -> None:
+        """Drop an id that reached a terminal state."""
+        self._owned.discard(approval_id)
+        self._removed.add(approval_id)
+        self._persist()
 
     async def stop(self) -> None:
         self._stopped = True
@@ -205,7 +304,7 @@ class ApprovalTracker:
                 ):
                     await self._finish(item, "expired", message=MSG_ENDED["expired"])
                 elif status == "approved" and not item.execute_started:
-                    await self._on_approved(item)
+                    await self._on_approved(item, approval)
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001
@@ -214,8 +313,10 @@ class ApprovalTracker:
             if not item.ended and not self._stopped:
                 await self._finish(item, STATE_FAILED, message=MSG_LOST)
 
-    async def _on_approved(self, item: _Tracked) -> None:
-        if not self._data.permissions.has(PERM_SELF_MANAGE):
+    async def _on_approved(self, item: _Tracked, approval: Approval) -> None:
+        if not self._data.permissions.has(PERM_SELF_MANAGE) or not is_executable_route(
+            approval.method, approval.path
+        ):
             await self._finish(item, "approved", message=MSG_APPROVED_MANUAL, fire=False)
             return
         item.execute_started = True  # exactly one attempt, never retried
@@ -239,6 +340,7 @@ class ApprovalTracker:
         item.ended = True
         approval_id = item.hold.approval_id
         self._finished.add(approval_id)
+        self._forget(approval_id)
         if self._tracked.get(approval_id) is item:
             del self._tracked[approval_id]
         if dismiss:
