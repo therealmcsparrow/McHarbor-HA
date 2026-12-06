@@ -117,6 +117,81 @@ def test_redact_strings(value, expected):
     assert redact_strings(value) == expected
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        # R-1: an address after "word:" used to survive
+        ("host:10.0.0.5", f"host:{REDACTED}"),
+        ("ip:192.168.1.10", f"ip:{REDACTED}"),
+        ("addr:10.0.0.5", f"addr:{REDACTED}"),
+        ("cafe:10.0.0.5", f"cafe:{REDACTED}"),
+        ("host:10.0.0.5:8080", f"host:{REDACTED}:8080"),
+        ("ip=10.0.0.5, port 80", f"ip={REDACTED}, port 80"),
+        # M5-L1: leading zeros, hex parts, IPv6 forms
+        ("010.000.000.001", REDACTED),
+        ("192.168.001.010", REDACTED),
+        ("0x7f.0.0.1", REDACTED),
+        ("fe80::1", REDACTED),
+        ("host:fe80::1", f"host:{REDACTED}"),
+        ("2001:db8:0:0:0:0:0:1", REDACTED),
+        ("::1", REDACTED),
+        ("::ffff:010.0.0.5", REDACTED),
+        ("1:2:3:4:5:6:7:8:80", f"{REDACTED}:80"),
+        # credentials end at the last "@" of the authority
+        ("https://u:p@ss@host", "https://host"),
+        ("https://u:p@ss@host/x", "https://host/x"),
+        ("https://admin:s3cr@t!@10.0.0.5:8443", f"https://{REDACTED}:8443"),
+        ("https://u:pa:ss@h/a@b", "https://h/a@b"),
+        # versions and look-alikes survive
+        ("0.14.2", "0.14.2"),
+        ("2026.11.0", "2026.11.0"),
+        ("version 2026.12.1 (build 0.14.2)", "version 2026.12.1 (build 0.14.2)"),
+        ("1.2.3.4.5", "1.2.3.4.5"),
+        ("2026.11.0.1", "2026.11.0.1"),
+        ("256.1.1.1", "256.1.1.1"),
+        ("a:b", "a:b"),
+    ],
+)
+def test_redact_strings_bypasses_and_versions(value, expected):
+    assert redact_strings(value) == expected
+
+
+def test_redact_walks_dict_keys():
+    from custom_components.mcharbor.diagnostics import _walk
+
+    out = _walk({"10.0.0.5": {"https://u:p@ss@h": 1}, "ok": ["host:10.0.0.5"], 7: "x"})
+    assert out == {REDACTED: {"https://h": 1}, "ok": [f"host:{REDACTED}"], 7: "x"}
+
+
+_HOSTILE = [
+    "2026.12.1 " + "a" * 200_000,
+    "a" * 200_000,
+    ":" * 200_000,
+    "a:" * 100_000,
+    "1." * 100_000,
+    "1.1." * 50_000,
+    "0x" * 100_000,
+    "::ffff:" * 30_000,
+    "a://" * 50_000,
+    "https://" + "@" * 200_000,
+    "https://" + "a" * 200_000,
+    "https://" + ":@" * 100_000,
+    "https://" + "a:" * 100_000 + "@",
+    "1:2:3:4:5:6:7:" * 15_000,
+    "http://" * 30_000,
+]
+
+
+@pytest.mark.parametrize("text", _HOSTILE, ids=[f"hostile{i}" for i in range(len(_HOSTILE))])
+def test_redact_strings_is_linear_on_hostile_input(text):
+    import time
+
+    assert len(text) >= 200_000
+    started = time.monotonic()
+    redact_strings(text)
+    assert time.monotonic() - started < 1.0
+
+
 async def test_diagnostics_shows_counts_and_flags_only(hass):
     client = make_client()
     client.get_firing_alerts.return_value = [_alert()]
