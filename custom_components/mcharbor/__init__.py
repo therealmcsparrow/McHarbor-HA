@@ -197,6 +197,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
     entry.runtime_data = data
 
     try:
+        if data.alerts is not None:
+            # Polling only runs while something listens; events and notifications must
+            # not depend on the optional sensor being enabled. Dropped on shutdown.
+            entry.async_on_unload(data.alerts.async_add_listener(lambda: None))
         for env_id, coordinator in coordinators.items():
             try:
                 await coordinator.async_config_entry_first_refresh()

@@ -256,6 +256,7 @@ async def test_poll_error_does_not_resend_action(hass, freezer, caplog):
     await _tick(hass, freezer)
     assert client.get_approval.await_count == 2
     assert client.stack_action.await_count == 1
+    client.execute_approval.assert_not_awaited()
     assert caplog.text.count("Polling approval") == 1
     assert "secret-key-123" not in caplog.text
     # still polling: recovery is noticed
@@ -263,6 +264,23 @@ async def test_poll_error_does_not_resend_action(hass, freezer, caplog):
     client.get_approval.return_value = _approval("denied")
     await _tick(hass, freezer)
     assert _pending_attr(hass) is None
+
+
+async def test_poll_error_after_approved_does_not_execute_twice(hass, freezer):
+    entry, client = await _setup(hass)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once_with("appr-1")
+    client.get_approval.return_value = _approval("executing")
+    await _tick(hass, freezer)
+    client.get_approval.side_effect = McHarborConnectionError("down")
+    await _tick(hass, freezer)
+    client.get_approval.side_effect = None
+    client.get_approval.return_value = _approval("approved")  # server not caught up yet
+    await _tick(hass, freezer)
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once()
 
 
 async def test_unload_cancels_polls(hass, freezer):

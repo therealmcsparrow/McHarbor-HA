@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import timedelta
 
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     async_capture_events,
+    async_fire_time_changed,
     async_get_persistent_notifications,
 )
 
@@ -15,6 +18,7 @@ from custom_components.mcharbor.alerts import AlertsCoordinator
 from custom_components.mcharbor.api.errors import McHarborConnectionError, McHarborPermissionError
 from custom_components.mcharbor.api.models import AlertEvent
 from custom_components.mcharbor.const import (
+    ALERT_POLL_INTERVAL,
     CONF_ALERT_NOTIFICATIONS,
     EVENT_ALERT,
 )
@@ -58,6 +62,34 @@ async def _setup(hass, client, options=None, perms=ALERTS, envs=None):
 async def _refresh(hass, entry):
     await entry.runtime_data.alerts.async_refresh()
     await hass.async_block_till_done()
+
+
+async def test_alerts_poll_with_sensor_disabled(hass, freezer):
+    events = async_capture_events(hass, EVENT_ALERT)
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "sensor",
+        "mcharbor",
+        "inst-1_1_firing_alerts",
+        config_entry=entry,
+        suggested_object_id="local_firing_alerts",
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+    client = _client()
+    await setup(hass, entry, client, validation=result(perms=ALERTS))
+    assert hass.states.get(SENSOR) is None  # nothing listens through the sensor
+    calls = client.get_firing_alerts.await_count
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=ALERT_POLL_INTERVAL.total_seconds() + 1))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+    assert client.get_firing_alerts.await_count > calls
+    client.get_firing_alerts.return_value = [alert()]
+    freezer.tick(timedelta(seconds=ALERT_POLL_INTERVAL.total_seconds() + 1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert [e.data["state"] for e in events] == ["firing"]
 
 
 async def test_first_load_fires_nothing(hass):
