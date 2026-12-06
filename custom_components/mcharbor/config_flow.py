@@ -235,7 +235,11 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=_user_schema(user_input or {}),
             errors=errors,
-            description_placeholders={"required": ", ".join(REQUIRED_PERMISSIONS)} | placeholders,
+            description_placeholders={
+                "required": ", ".join(REQUIRED_PERMISSIONS),
+                "example_url": "https://mcharbor.local:8080",
+            }
+            | placeholders,
         )
 
     async def async_step_environments(
