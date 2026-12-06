@@ -18,6 +18,15 @@ class McHarborError(Exception):
 class McHarborConnectionError(McHarborError):
     """Network, timeout or TLS failure."""
 
+    def __init__(self, message: str = "cannot connect", reason: str | None = None) -> None:
+        super().__init__(message)
+        # Set only by the client from exception class names and OS error text, so safe to log.
+        self.reason = reason
+
+
+class McHarborCertificateError(McHarborConnectionError):
+    """The server's TLS certificate could not be verified (self-signed, expired, wrong name)."""
+
 
 class McHarborAuthError(McHarborError):
     """HTTP 401: the API key was rejected."""

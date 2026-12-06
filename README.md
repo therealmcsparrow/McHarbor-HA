@@ -96,7 +96,7 @@ The check runs again every time Home Assistant starts. If a key on a commercial 
 
 ## Set up
 
-1. Enter the McHarbor URL, for example `https://mcharbor.local:8080`. Do not put a user name, password, query or fragment in it.
+1. Enter the McHarbor URL, for example `https://mcharbor.local:8705` (8705 is McHarbor's default HTTPS port). Do not put a user name, password, query or fragment in it.
 2. Paste the API key.
 3. Leave **Verify SSL certificate** on. Turn it off only for a self-signed certificate you trust.
 4. Choose the environments Home Assistant should follow. You must pick at least one.
@@ -248,7 +248,8 @@ Any other failure raises an error in Home Assistant. A refused permission names 
 
 | Message | What to do |
 |---|---|
-| Could not connect to McHarbor | Check the URL and that McHarbor is running. For a self-signed certificate, turn off **Verify SSL certificate**. If the server is down when Home Assistant starts, the entry retries on its own. |
+| Could not connect to McHarbor | Check the URL and port (McHarbor's default is 8705) and that McHarbor is running. Check that the Home Assistant host can reach it, for example with `curl -k https://<host>:8705/api/health` from the Home Assistant terminal. The Home Assistant log names the reason. If the server is down when Home Assistant starts, the entry retries on its own. |
+| McHarbor's certificate could not be verified | McHarbor uses a self-signed certificate by default. Turn off **Verify SSL certificate**, or give McHarbor a certificate Home Assistant trusts. |
 | Enter a full URL | The URL must start with `http://` or `https://`. Remove any user name, password, query or fragment. |
 | McHarbor rejected the API key | Check that you pasted the whole key and that it was not revoked in McHarbor. |
 | McHarbor is too old | Update McHarbor. See [Supported versions](#supported-versions). |

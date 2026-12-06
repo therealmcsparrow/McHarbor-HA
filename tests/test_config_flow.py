@@ -9,6 +9,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mcharbor.api.errors import (
     McHarborAuthError,
+    McHarborCertificateError,
     McHarborConnectionError,
 )
 from custom_components.mcharbor.api.models import About, Health, Permissions
@@ -107,6 +108,22 @@ async def test_cannot_connect(hass, mock_client):
     mock_client.client.get_about.side_effect = McHarborConnectionError("x")
     result = await _submit_user(hass)
     assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_cannot_connect_logs_reason_without_key(hass, mock_client, caplog):
+    mock_client.client.get_about.side_effect = McHarborConnectionError(
+        f"text {SECRET}", reason="ClientConnectorError: Connection refused"
+    )
+    result = await _submit_user(hass)
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert "Connection refused" in caplog.text
+    assert SECRET not in caplog.text
+
+
+async def test_invalid_certificate(hass, mock_client):
+    mock_client.client.get_about.side_effect = McHarborCertificateError("x")
+    result = await _submit_user(hass)
+    assert result["errors"] == {"base": "invalid_certificate"}
 
 
 async def test_invalid_auth(hass, mock_client):

@@ -15,6 +15,7 @@ from custom_components.mcharbor.api import (
     McHarborApiError,
     McHarborApprovalRequired,
     McHarborAuthError,
+    McHarborCertificateError,
     McHarborClient,
     McHarborConnectionError,
     McHarborError,
@@ -337,3 +338,19 @@ async def test_client_sends_integration_user_agent_with_manifest_version(
     await c._request("GET", "/api/about")
     (seen,) = mch_state.seen
     assert seen.headers["User-Agent"] == INTEGRATION_UA
+
+
+def test_transport_error_names_certificate_and_os_reason():
+    import ssl
+
+    from aiohttp import ClientConnectorCertificateError, ClientConnectorError
+    from aiohttp.client_reqrep import ConnectionKey
+
+    key = ConnectionKey("h", 8705, True, False, None, None, None)
+    cert = ClientConnectorCertificateError(key, ssl.SSLCertVerificationError("self-signed"))
+    assert isinstance(McHarborClient._transport_error(cert), McHarborCertificateError)
+
+    refused = ClientConnectorError(key, ConnectionRefusedError(111, "Connection refused"))
+    err = McHarborClient._transport_error(refused)
+    assert type(err) is McHarborConnectionError
+    assert err.reason == "ClientConnectorError: Connection refused"

@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.3] - 2026-12-06
+
+### Fixed
+
+- A certificate that cannot be verified now shows its own error, which says to turn off Verify SSL certificate, instead of "Could not connect".
+- When setup cannot connect, the Home Assistant log now names the reason (for example connection refused, no route to host, timed out or the HTTP status). The reason never contains the API key.
+
 ## [2026.12.2] - 2026-12-06
 
 ### Added
