@@ -1,0 +1,165 @@
+name: "Bug report (McHarbor integration)"
+description: "Something in the McHarbor Home Assistant integration does not work as expected."
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. Fill in every part of this form. A report without the Home Assistant log is hard to act on.
+
+        Never paste your McHarbor API key, your McHarbor address or other private details into this form.
+
+        Do not report security problems here. Report them privately at https://github.com/therealmcsparrow/McHarbor-HA/security/advisories/new
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Before you submit"
+      description: "Tick every box. The form is for problems you can reproduce on the latest release."
+      options:
+        - label: "I searched the existing issues and found no report of this problem."
+          required: true
+        - label: "I am on the latest McHarbor integration release."
+          required: true
+        - label: "I restarted Home Assistant after I updated the integration."
+          required: true
+        - label: "I checked the Home Assistant log for errors about McHarbor."
+          required: true
+        - label: "This is not a security issue. Security problems go through private reporting, not this form."
+          required: true
+
+  - type: input
+    id: integration_version
+    attributes:
+      label: "McHarbor integration version"
+      description: "Shown in HACS, or in Settings → Devices & services → McHarbor."
+      placeholder: "for example 0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: mcharbor_version
+    attributes:
+      label: "McHarbor version"
+      description: "The version of your McHarbor server."
+      placeholder: "for example 2026.11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mcharbor_edition
+    attributes:
+      label: "McHarbor edition"
+      options:
+        - "Homelab"
+        - "Commercial"
+        - "I do not know"
+    validations:
+      required: true
+
+  - type: input
+    id: ha_version
+    attributes:
+      label: "Home Assistant version"
+      description: "Settings → About."
+      placeholder: "for example 2026.10.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_type
+    attributes:
+      label: "Home Assistant installation type"
+      options:
+        - "Home Assistant OS"
+        - "Home Assistant Container"
+        - "Home Assistant Supervised"
+        - "Home Assistant Core"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: "How did you install the McHarbor integration?"
+      options:
+        - "HACS"
+        - "Manual (I copied the files myself)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Which part is affected?"
+      multiple: true
+      options:
+        - "Setup, reauthentication or options"
+        - "Sensors or status"
+        - "Start, stop, restart or update actions"
+        - "Live updates"
+        - "Alerts"
+        - "Approvals"
+        - "Diagnostics"
+        - "Something else"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: "What happened?"
+      description: "Describe the problem and what you see."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "What did you expect to happen?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce"
+      description: "Numbered steps from a clean start to the problem."
+      placeholder: |
+        1. Open Settings → Devices & services → McHarbor.
+        2. Select ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Home Assistant log with debug logging"
+      description: |
+        Turn on debug logging for the integration, restart Home Assistant, reproduce the problem, then copy the McHarbor lines from Settings → System → Logs. Add this to configuration.yaml:
+
+        ```yaml
+        logger:
+          default: warning
+          logs:
+            custom_components.mcharbor: debug
+        ```
+
+        Remove the lines again when you are done, because debug logging is verbose. Check the lines for private details before you paste them.
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Diagnostics"
+      description: "Optional. Settings → Devices & services → McHarbor → ⋮ → Download diagnostics, then drag the file here. The key, the address and IP addresses are redacted, but check the file before you attach it."
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: "Screenshots"
+      description: "Drag files into this box. Screenshots are public, so hide names, addresses and entity IDs first."
