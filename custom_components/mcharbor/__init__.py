@@ -73,6 +73,8 @@ class McHarborData:
     listeners: list[EventListener] = field(default_factory=list)
     updates: dict[str, UpdateCoordinator] = field(default_factory=dict)
     alerts: AlertsCoordinator | None = None
+    tier: str | None = None
+    verdict: Verdict = Verdict.OK
     # Built in async_setup_entry once this object exists (the tracker needs it).
     approvals: ApprovalTracker = field(init=False)
 
@@ -181,6 +183,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         instance_id=result.instance_id,
         version=result.version,
         permissions=result.permissions,
+        tier=result.tier,
+        verdict=result.verdict,
         environments=coordinators,
         environment_info={env_id: listed[env_id] for env_id in coordinators},
         # Checks start when update entities register (in the background), not here.

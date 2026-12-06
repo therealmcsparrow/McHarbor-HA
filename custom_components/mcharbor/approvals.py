@@ -98,6 +98,10 @@ class ApprovalTracker:
 
     # ---- public ---------------------------------------------------------
 
+    @property
+    def tracked_count(self) -> int:
+        return len(self._tracked)
+
     def pending_for(self, entity_id: str | None) -> str | None:
         if entity_id is None:
             return None

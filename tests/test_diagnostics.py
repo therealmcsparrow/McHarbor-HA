@@ -1,0 +1,270 @@
+"""Tests for diagnostics, redaction and the log-once rule."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.mcharbor.api.errors import (
+    McHarborApprovalRequired,
+    McHarborConnectionError,
+)
+from custom_components.mcharbor.api.models import AlertEvent
+from custom_components.mcharbor.const import (
+    CONF_API_KEY,
+    CONF_ENVIRONMENTS,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+)
+from custom_components.mcharbor.diagnostics import (
+    REDACTED,
+    async_get_config_entry_diagnostics,
+    redact_strings,
+)
+from custom_components.mcharbor.live import EventListener
+from tests._setup import IID, NARROW, make_client, result, setup
+from tests.test_approvals import MANAGE, _approval, _hold
+from tests.test_live import BLOCK, CONNECTED, Harness
+
+KEY = "mch_secret"
+PERMS = replace(MANAGE, permissions=MANAGE.permissions | {"alerts.view"})
+LIVE_LOGGER = "custom_components.mcharbor.live"
+COORD_LOGGER = "custom_components.mcharbor.coordinator"
+
+
+def _entry(extra_data=None, extra_options=None) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=IID,
+        title="mcharbor.homelab.example",
+        data={
+            CONF_URL: "https://10.0.0.5",
+            CONF_API_KEY: KEY,
+            CONF_VERIFY_SSL: True,
+            **(extra_data or {}),
+        },
+        options={CONF_ENVIRONMENTS: ["1"], **(extra_options or {})},
+    )
+
+
+def _alert() -> AlertEvent:
+    return AlertEvent(
+        id="a1",
+        alert_id="rule-1",
+        alert_name="High CPU",
+        environment_id="1",
+        subject_name="plex",
+        state="firing",
+        severity="critical",
+        message="CPU 99%",
+        created_at="2026-12-05T10:00:00Z",
+    )
+
+
+async def _diag(hass, entry, client, perms=NARROW, version="2026.11.2"):
+    await setup(hass, entry, client, validation=replace(result(perms=perms), version=version))
+    return await async_get_config_entry_diagnostics(hass, entry)
+
+
+async def test_diagnostics_redacts_key_url_and_ips(hass):
+    entry = _entry(
+        extra_data={
+            "note": "https://user:pw@10.0.0.5",
+            "hosts": ["fe80::1", "192.168.1.10", {"deep": "reach 192.168.1.10:8080 now"}],
+        },
+        extra_options={"since": "2026-12-05T10:00:00Z"},
+    )
+    diag = await _diag(hass, entry, make_client(), version="0.14.2")
+    text = json.dumps(diag)
+    for leaked in (KEY, "https://user:pw@10.0.0.5", "pw@", "fe80::1", "192.168.1.10", "10.0.0.5"):
+        assert leaked not in text
+    assert REDACTED in text
+    assert diag["entry"]["data"][CONF_API_KEY] == REDACTED
+    assert diag["entry"]["data"][CONF_URL] == REDACTED
+    # versions and timestamps are not mangled
+    assert diag["mcharbor"]["version"] == "0.14.2"
+    assert diag["entry"]["options"]["since"] == "2026-12-05T10:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0.14.2", "0.14.2"),
+        ("2026.11.2", "2026.11.2"),
+        ("10:00:00", "10:00:00"),
+        ("2026-12-05T10:00:00+01:00", "2026-12-05T10:00:00+01:00"),
+        ("http://user:pw@host.example/x", "http://host.example/x"),
+        ("see 10.0.0.5.", f"see {REDACTED}."),
+        ("10.0.0.5:8080", f"{REDACTED}:8080"),
+        ("[fe80::1]:80", f"[{REDACTED}]:80"),
+        ("::ffff:10.0.0.5", REDACTED),
+        ("999.1.1.1", "999.1.1.1"),
+    ],
+)
+def test_redact_strings(value, expected):
+    assert redact_strings(value) == expected
+
+
+async def test_diagnostics_shows_counts_and_flags_only(hass):
+    client = make_client()
+    client.get_firing_alerts.return_value = [_alert()]
+    entry = _entry()
+    diag = await _diag(hass, entry, client, perms=PERMS)
+    mch = diag["mcharbor"]
+    assert mch["permissions"] == sorted(PERMS.permissions)
+    assert mch["tier"] == "homelab"
+    assert mch["verdict"] == "ok"
+    env = mch["environments"]["1"]
+    assert env == {
+        "connected": True,
+        "stream_connected": False,
+        "containers": 2,
+        "stacks": 1,
+        "last_update_success": True,
+    }
+    assert mch["alerts"] == {"present": True, "last_update_success": True, "firing": 1}
+    assert mch["approvals"] == {"tracked": 0}
+    text = json.dumps(diag)
+    for private in ("plex", "media", "standalone", "Local", "mcharbor.homelab.example", IID):
+        assert private not in text
+    assert "title" not in diag["entry"]
+
+
+async def test_diagnostics_without_alerts_permission(hass):
+    diag = await _diag(hass, _entry(), make_client())
+    assert diag["mcharbor"]["alerts"] == {
+        "present": False,
+        "last_update_success": None,
+        "firing": 0,
+    }
+
+
+async def test_unavailable_logged_once(hass, caplog):
+    caplog.set_level(logging.DEBUG)
+    entry = _entry()
+    client = make_client()
+    await setup(hass, entry, client, validation=result())
+    coordinator = entry.runtime_data.environments["1"]
+
+    def loud(logger):
+        return [
+            r
+            for r in caplog.records
+            if r.name == logger and r.levelno >= logging.INFO
+        ]
+
+    caplog.clear()
+    # coordinator: repeated failures log once, recovery once
+    client.get_containers.side_effect = McHarborConnectionError("down")
+    for _ in range(4):
+        await coordinator.async_refresh()
+    assert coordinator.last_update_success is False
+    assert len(loud(COORD_LOGGER)) == 1
+    assert "McHarborConnectionError" in loud(COORD_LOGGER)[0].getMessage()
+    client.get_containers.side_effect = None
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is True
+    recovered = loud(COORD_LOGGER)
+    assert len(recovered) == 2
+    assert "recovered" in recovered[1].getMessage()
+
+    # stacks failing while the rest works: once at warning, then debug
+    caplog.clear()
+    client.get_stacks.side_effect = McHarborConnectionError("down")
+    for _ in range(3):
+        await coordinator.async_refresh()
+    assert len(loud(COORD_LOGGER)) == 1
+
+
+async def test_stream_unavailable_and_restored_logged_once(hass, caplog):
+    err = McHarborConnectionError("down")
+    h = Harness(hass, [[CONNECTED, err], [err], [err], [err], [CONNECTED, BLOCK]])
+    with caplog.at_level(logging.DEBUG, logger=LIVE_LOGGER):
+        h.listener.start()
+        await h.settle(100)
+    loud = [r for r in caplog.records if r.name == LIVE_LOGGER and r.levelno >= logging.INFO]
+    assert [(r.levelno, r.getMessage()) for r in loud] == [
+        (logging.INFO, "Environment 1 stream unavailable"),
+        (logging.INFO, "Environment 1 stream restored"),
+    ]
+    debug = [r for r in caplog.records if r.levelno == logging.DEBUG and r.name == LIVE_LOGGER]
+    assert any("McHarborConnectionError" in r.getMessage() for r in debug)
+    await h.listener.stop()
+
+
+async def test_stream_never_connected_logs_nothing_above_debug(hass, caplog):
+    err = McHarborConnectionError("down")
+    h = Harness(hass, [[err], [err], [err]])
+    with caplog.at_level(logging.DEBUG, logger=LIVE_LOGGER):
+        h.listener.start()
+        await h.settle(100)
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    await h.listener.stop()
+
+
+async def test_key_not_in_logs(hass, freezer, caplog):
+    caplog.set_level(logging.DEBUG)
+    client = make_client()
+    client.get_my_approvals.return_value = []
+    client.get_approval.return_value = _approval("pending")
+    client.get_firing_alerts.return_value = []
+    entry = _entry()
+    await setup(hass, entry, client, validation=result(perms=PERMS))
+    data = entry.runtime_data
+
+    # a failed action
+    client.stack_action.side_effect = McHarborConnectionError(f"{KEY} refused")
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": "switch.media_running"}, blocking=True
+        )
+    await hass.async_block_till_done()
+
+    # an SSE error (a real listener on the real coordinator)
+    def broken_stream(env_id):
+        async def gen():
+            raise McHarborConnectionError(f"{KEY} stream")
+            yield
+
+        return gen()
+
+    client.stream_events = broken_stream
+    listener = EventListener(hass, client, data.environments["1"])
+    listener._sleep = lambda delay: asyncio.sleep(0)
+    listener.start()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    await listener.stop()
+
+    # an approval poll error
+    client.stack_action.side_effect = McHarborApprovalRequired(_hold())
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.media_running"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    client.get_approval.side_effect = McHarborConnectionError(f"{KEY} poll")
+    for _ in range(2):
+        freezer.tick(timedelta(seconds=31))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    # an alerts error
+    client.get_firing_alerts.side_effect = McHarborConnectionError(f"{KEY} alerts")
+    await data.alerts.async_refresh()
+    await hass.async_block_till_done()
+
+    assert "McHarborConnectionError" in caplog.text
+    assert KEY not in caplog.text

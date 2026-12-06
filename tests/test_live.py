@@ -244,7 +244,7 @@ async def test_failure_logging_levels_and_reconnect_info(hass, caplog):
     h = Harness(
         hass,
         [
-            [McHarborConnectionError(SECRET)],
+            [CONNECTED, McHarborConnectionError(SECRET)],
             [McHarborConnectionError(SECRET)],
             [CONNECTED, BLOCK],
         ],
@@ -256,10 +256,12 @@ async def test_failure_logging_levels_and_reconnect_info(hass, caplog):
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     infos = [r for r in caplog.records if r.levelno == logging.INFO]
     debugs = [r for r in caplog.records if r.levelno == logging.DEBUG]
-    assert len(warnings) == 1
-    assert "McHarborConnectionError" in warnings[0].getMessage()
+    assert warnings == []
     assert any("McHarborConnectionError" in r.getMessage() for r in debugs)
-    assert len(infos) == 1
+    assert [r.getMessage() for r in infos] == [
+        "Environment 1 stream unavailable",
+        "Environment 1 stream restored",
+    ]
     await h.listener.stop()
 
 

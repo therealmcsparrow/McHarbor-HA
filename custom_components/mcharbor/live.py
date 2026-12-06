@@ -31,7 +31,8 @@ class EventListener:
         self._client = client
         self._coordinator = coordinator
         self._task: asyncio.Task[None] | None = None
-        self._failing = False
+        self._connected = False  # a connected frame was seen and no failure since
+        self._announced_down = False  # "unavailable" was logged; "restored" is owed
         self._backoff = SSE_BACKOFF_MIN
 
     def start(self) -> None:
@@ -80,11 +81,10 @@ class EventListener:
             # Only a connected frame resets the backoff, so an instant close keeps backing off.
             self._backoff = SSE_BACKOFF_MIN
             self._coordinator.set_stream_connected(True)
-            if self._failing:
-                self._failing = False
-                _LOGGER.info(
-                    "Event stream for environment %s reconnected", self._coordinator.env_id
-                )
+            self._connected = True
+            if self._announced_down:
+                self._announced_down = False
+                _LOGGER.info("Environment %s stream restored", self._coordinator.env_id)
             async for event in events:
                 if event.event == "error":
                     return
@@ -106,12 +106,13 @@ class EventListener:
             await self._coordinator.async_request_stacks_refresh()
 
     def _note_failure(self, reason: str) -> None:
-        """Warn on the first failure of a run, debug afterwards. Class names only."""
-        level = logging.DEBUG if self._failing else logging.WARNING
-        self._failing = True
-        _LOGGER.log(
-            level,
-            "Event stream for environment %s unavailable (%s), retrying",
-            self._coordinator.env_id,
-            reason,
-        )
+        """Info once when a connected stream goes down; everything else is debug.
+
+        Reasons are exception class names only. Recovery is logged once in `_session`.
+        """
+        env_id = self._coordinator.env_id
+        if self._connected:
+            self._connected = False
+            self._announced_down = True
+            _LOGGER.info("Environment %s stream unavailable", env_id)
+        _LOGGER.debug("Event stream for environment %s failed (%s), retrying", env_id, reason)
