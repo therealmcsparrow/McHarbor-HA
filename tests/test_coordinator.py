@@ -1,0 +1,302 @@
+"""Tests for the per-environment coordinator."""
+
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.mcharbor.api.client import McHarborClient
+from custom_components.mcharbor.api.errors import (
+    McHarborApiError,
+    McHarborAuthError,
+    McHarborConnectionError,
+)
+from custom_components.mcharbor.api.models import (
+    Container,
+    ContainerStats,
+    Environment,
+    Stack,
+)
+from custom_components.mcharbor.api.sse import SseEvent
+from custom_components.mcharbor.const import (
+    DOMAIN,
+    FALLBACK_POLL_INTERVAL,
+    RESYNC_INTERVAL,
+    STACKS_REFETCH_DEBOUNCE,
+)
+from custom_components.mcharbor.coordinator import (
+    EnvironmentCoordinator,
+    EnvironmentData,
+)
+
+PROJECT = "com.docker.compose.project"
+
+
+def _env(env_id="1", agent_status=None, active=True) -> Environment:
+    return Environment(id=env_id, name=f"env{env_id}", is_active=active, agent_status=agent_status)
+
+
+def _container(cid, name, state="running", project="media", status=None) -> Container:
+    return Container(
+        id=cid,
+        name=name,
+        image="img",
+        state=state,
+        status=status or ("Up 2 hours" if state == "running" else "Exited (0)"),
+        labels={PROJECT: project} if project else {},
+        stack_name=project,
+        protected=False,
+    )
+
+
+def _stack(name="media", status="running") -> Stack:
+    return Stack(
+        id=name,
+        name=name,
+        environment_id="1",
+        status=status,
+        type="compose",
+        services=(),
+        protected=False,
+    )
+
+
+def _client(env=None, containers=None, stacks=None) -> AsyncMock:
+    client = AsyncMock(spec=McHarborClient)
+    client.get_environments.return_value = [env or _env()]
+    client.get_containers.return_value = (
+        containers
+        if containers is not None
+        else [_container("c1", "web"), _container("c2", "db")]
+    )
+    client.get_stacks.return_value = stacks if stacks is not None else [_stack()]
+    client.get_container_stats.return_value = {
+        "c1": ContainerStats(id="c1", cpu_percent=1.0, mem_percent=2.0),
+        "c2": ContainerStats(id="c2", cpu_percent=3.0, mem_percent=4.0),
+    }
+    return client
+
+
+def _coord(hass, client, env=None) -> EnvironmentCoordinator:
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    return EnvironmentCoordinator(hass, entry, client, env or _env())
+
+
+def _event(action, name="web", cid="c1", project="media") -> SseEvent:
+    attrs = {"name": name}
+    if project:
+        attrs[PROJECT] = project
+    return SseEvent(
+        "container",
+        {"type": "container", "action": action, "actor": {"id": cid, "attributes": attrs}},
+    )
+
+
+async def test_refresh_builds_maps_by_name(hass):
+    coord = _coord(hass, _client())
+    data = await coord._async_update_data()
+    assert isinstance(data, EnvironmentData)
+    assert data.environment.id == "1"
+    assert set(data.containers) == {"web", "db"}
+    assert set(data.stacks) == {"media"}
+    assert data.stats == {}
+    assert coord.update_interval == FALLBACK_POLL_INTERVAL
+
+
+async def test_stats_fetched_only_when_wanted(hass):
+    client = _client()
+    coord = _coord(hass, client)
+    await coord._async_update_data()
+    assert client.get_container_stats.await_count == 0
+
+    release = coord.add_stats_consumer()
+    other = coord.add_stats_consumer()
+    assert coord.stats_wanted
+    data = await coord._async_update_data()
+    assert client.get_container_stats.await_count == 1
+    assert set(data.stats) == {"web", "db"}
+    assert data.stats["web"].cpu_percent == 1.0
+
+    release()
+    assert coord.stats_wanted
+    other()
+    other()  # idempotent
+    assert not coord.stats_wanted
+    await coord._async_update_data()
+    assert client.get_container_stats.await_count == 1
+
+
+async def test_disconnected_environment_raises_update_failed(hass):
+    env = _env(agent_status="disconnected")
+    coord = _coord(hass, _client(env=env), env)
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+async def test_missing_environment_raises_update_failed(hass):
+    client = _client()
+    client.get_environments.return_value = [_env("9")]
+    coord = _coord(hass, client)
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+async def test_offline_env_does_not_affect_other_env(hass):
+    c1 = _client(env=_env("1"))
+    c2 = _client(env=_env("2"))
+    c2.get_containers.side_effect = McHarborConnectionError("boom")
+    coord1 = _coord(hass, c1, _env("1"))
+    coord2 = _coord(hass, c2, _env("2"))
+    await coord1.async_refresh()
+    await coord2.async_refresh()
+    assert coord1.last_update_success
+    assert not coord2.last_update_success
+
+
+@pytest.mark.parametrize("exc", [McHarborConnectionError("x"), McHarborApiError("x", 500)])
+async def test_errors_raise_update_failed(hass, exc):
+    client = _client()
+    client.get_stacks.side_effect = exc
+    coord = _coord(hass, client)
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+async def test_auth_error_raises_config_entry_auth_failed(hass):
+    client = _client()
+    client.get_environments.side_effect = McHarborAuthError("nope")
+    coord = _coord(hass, client)
+    with pytest.raises(ConfigEntryAuthFailed):
+        await coord._async_update_data()
+
+
+async def test_apply_container_event_patches_state_and_stack_status(hass):
+    coord = _coord(hass, _client())
+    coord.async_set_updated_data(await coord._async_update_data())
+    before = coord.data
+
+    coord.apply_container_event(_event("stop"))
+
+    assert coord.data is not before
+    assert coord.data.containers["web"].state == "exited"
+    assert coord.data.containers["db"].state == "running"
+    assert coord.data.stacks["media"].status == "partial"
+    # previous snapshot untouched
+    assert before.containers["web"].state == "running"
+    assert before.stacks["media"].status == "running"
+
+    coord.apply_container_event(_event("die", name="db", cid="c2"))
+    assert coord.data.stacks["media"].status == "stopped"
+    coord.apply_container_event(_event("start"))
+    assert coord.data.containers["web"].state == "running"
+    assert coord.data.stacks["media"].status == "partial"
+
+
+async def test_apply_event_matches_by_id_fallback_and_pause(hass):
+    coord = _coord(hass, _client())
+    coord.async_set_updated_data(await coord._async_update_data())
+    ev = SseEvent(
+        "container",
+        {"type": "container", "action": "pause", "actor": {"id": "c1", "attributes": {}}},
+    )
+    coord.apply_container_event(ev)
+    assert coord.data.containers["web"].state == "paused"
+
+
+async def test_health_status_event_updates_health_keeps_state(hass):
+    client = _client(
+        containers=[_container("c1", "web", status="Up 2 hours (healthy)"), _container("c2", "db")]
+    )
+    coord = _coord(hass, client)
+    coord.async_set_updated_data(await coord._async_update_data())
+    coord.apply_container_event(_event("health_status: unhealthy"))
+    web = coord.data.containers["web"]
+    assert web.state == "running"
+    assert web.health == "unhealthy"
+    coord.apply_container_event(_event("health_status: healthy", name="db", cid="c2"))
+    assert coord.data.containers["db"].health == "healthy"
+
+
+async def test_event_for_unknown_container_is_ignored(hass):
+    coord = _coord(hass, _client())
+    data = await coord._async_update_data()
+    coord.async_set_updated_data(data)
+    calls = []
+    coord.async_set_updated_data = lambda d: calls.append(d)
+    coord.apply_container_event(_event("stop", name="ghost", cid="zz"))
+    assert calls == []
+    assert coord.data is data
+
+
+async def test_event_without_data_is_ignored(hass):
+    coord = _coord(hass, _client())
+    coord.apply_container_event(_event("stop"))  # no data yet
+    assert coord.data is None
+
+
+@pytest.mark.parametrize("action", ["create", "destroy"])
+async def test_create_destroy_request_refresh(hass, action):
+    coord = _coord(hass, _client())
+    coord.async_set_updated_data(await coord._async_update_data())
+    coord.async_request_refresh = AsyncMock()
+    coord.apply_container_event(_event(action, name="new", cid="zz"))
+    await hass.async_block_till_done()
+    coord.async_request_refresh.assert_awaited_once()
+
+
+async def test_interval_switches_with_stream(hass):
+    coord = _coord(hass, _client())
+    assert coord.update_interval == FALLBACK_POLL_INTERVAL
+    assert not coord.stream_connected
+    coord.set_stream_connected(True)
+    assert coord.stream_connected
+    assert coord.update_interval == RESYNC_INTERVAL
+    coord.set_stream_connected(False)
+    assert not coord.stream_connected
+    assert coord.update_interval == FALLBACK_POLL_INTERVAL
+
+
+async def test_stacks_refresh_debounced(hass, freezer):
+    client = _client()
+    coord = _coord(hass, client)
+    coord.async_set_updated_data(await coord._async_update_data())
+    client.get_stacks.reset_mock()
+    client.get_stacks.return_value = [_stack(status="stopped")]
+
+    for _ in range(3):
+        await coord.async_request_stacks_refresh()
+    assert client.get_stacks.await_count == 0
+
+    freezer.tick(timedelta(seconds=STACKS_REFETCH_DEBOUNCE + 0.5))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    assert client.get_stacks.await_count == 1
+    assert coord.data.stacks["media"].status == "stopped"
+    await coord.async_shutdown()
+
+
+async def test_stacks_refresh_failure_keeps_data_and_logs_class_only(hass, freezer, caplog):
+    client = _client()
+    coord = _coord(hass, client)
+    data = await coord._async_update_data()
+    coord.async_set_updated_data(data)
+    client.get_stacks.side_effect = McHarborConnectionError("secret-key-123")
+
+    await coord.async_request_stacks_refresh()
+    freezer.tick(timedelta(seconds=STACKS_REFETCH_DEBOUNCE + 0.5))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+    assert coord.data is data
+    assert "McHarborConnectionError" in caplog.text
+    assert "secret-key-123" not in caplog.text
+    await coord.async_shutdown()
