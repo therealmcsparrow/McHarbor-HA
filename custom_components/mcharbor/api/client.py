@@ -55,6 +55,11 @@ def normalize_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.netloc or not parts.hostname:
         raise ValueError("URL must start with http:// or https:// and include a host")
+    # Never echo the URL here: it may hold the very credentials we reject.
+    if "@" in parts.netloc:
+        raise ValueError("URL must not contain a username or password")
+    if parts.query or parts.fragment:
+        raise ValueError("URL must not contain a query or fragment")
     return url
 
 

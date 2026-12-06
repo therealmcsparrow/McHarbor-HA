@@ -38,6 +38,37 @@ def test_normalize_url_requires_scheme_and_host(bad):
         normalize_url(bad)
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://user:hunter2@mch.lan",
+        "https://user@mch.lan",
+        "http://:hunter2@mch.lan:8080/api",
+    ],
+)
+def test_normalize_url_rejects_userinfo_without_echoing_it(bad):
+    with pytest.raises(ValueError) as exc:
+        normalize_url(bad)
+    assert "hunter2" not in str(exc.value)
+
+
+@pytest.mark.parametrize("bad", ["https://mch.lan?x=1", "https://mch.lan/api#frag"])
+def test_normalize_url_rejects_query_and_fragment(bad):
+    with pytest.raises(ValueError):
+        normalize_url(bad)
+
+
+def test_client_with_credentials_in_url_is_never_built(http_session):
+    with pytest.raises(ValueError) as exc:
+        McHarborClient(http_session, "https://u:hunter2@mch.lan", API_KEY, user_agent=USER_AGENT)
+    assert "hunter2" not in repr(exc.value)
+
+
+def test_repr_never_contains_url_password(http_session):
+    c = McHarborClient(http_session, "https://mch.lan:8443", API_KEY, user_agent=USER_AGENT)
+    assert repr(c) == "McHarborClient(base_url='https://mch.lan:8443')"
+
+
 async def test_request_sends_auth_and_user_agent(mch_state, client):
     mch_state.reply("GET", "/api/about", payload={"success": True, "data": {}})
     await client._request("GET", "/api/about")

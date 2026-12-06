@@ -272,11 +272,22 @@ class UpdateInfo:
     update_available: bool
     current: str | None
     remote: str | None
+    # Why the check failed (e.g. registry rate limit). A failed check is not "up to date".
+    error: str | None = None
 
     @classmethod
     def from_api(cls, d: dict) -> UpdateInfo:
+        error = _opt_str(d.get("error"))
+        if error is None:
+            # Stack results carry errors per service, not on the stack itself.
+            services = d.get("services")
+            if isinstance(services, list):
+                for svc in services:
+                    if isinstance(svc, dict) and (error := _opt_str(svc.get("error"))):
+                        break
         return cls(
             update_available=bool(d.get("updateAvailable", False)),
             current=_opt_str(d.get("currentDigest") or d.get("currentVersion")),
             remote=_opt_str(d.get("remoteDigest") or d.get("latestVersion")),
+            error=error,
         )

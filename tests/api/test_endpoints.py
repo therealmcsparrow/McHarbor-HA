@@ -186,13 +186,14 @@ async def test_check_container_updates(client, mch_state):
                     "currentDigest": "sha256:a",
                     "remoteDigest": "sha256:b",
                 },
-                {"containerId": "c2", "updateAvailable": False, "error": "x"},
+                {"containerId": "c2", "updateAvailable": False, "error": "rate limited"},
             ]
         ),
     )
     out = await client.check_container_updates("e1", ["c1", "c2"])
-    assert out["c1"] == UpdateInfo(True, "sha256:a", "sha256:b")
+    assert out["c1"] == UpdateInfo(True, "sha256:a", "sha256:b", None)
     assert out["c2"].update_available is False
+    assert out["c2"].error == "rate limited"
     seen = last(mch_state)
     assert seen.query == {"env": "e1"}
     assert jsonlib.loads(seen.body) == {"containerIds": ["c1", "c2"]}
@@ -241,13 +242,23 @@ async def test_check_stack_updates(client, mch_state):
         payload=ok(
             [
                 {"stackName": "media", "updateAvailable": True, "services": []},
-                {"stackName": "dns", "updateAvailable": False, "services": []},
+                {
+                    "stackName": "dns",
+                    "updateAvailable": False,
+                    "services": [
+                        {"serviceName": "a", "updateAvailable": False},
+                        {"serviceName": "b", "updateAvailable": False, "error": "rate limited"},
+                    ],
+                },
             ]
         ),
     )
     out = await client.check_stack_updates("e1", ["media", "dns"])
     assert out["media"].update_available is True
+    assert out["media"].error is None
     assert out["dns"].update_available is False
+    # McHarbor reports errors per service; the stack keeps the first one.
+    assert out["dns"].error == "rate limited"
     seen = last(mch_state)
     assert seen.query == {"env": "e1"}
     assert jsonlib.loads(seen.body) == {"stackNames": ["media", "dns"]}

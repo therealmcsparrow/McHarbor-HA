@@ -200,3 +200,18 @@ def test_update_info_reads_digest_fields_from_mcharbor():
         {"updateAvailable": True, "currentDigest": "sha256:a", "remoteDigest": "sha256:b"}
     )
     assert (u.update_available, u.current, u.remote) == (True, "sha256:a", "sha256:b")
+
+
+def test_update_info_keeps_error():
+    u = UpdateInfo.from_api({"updateAvailable": False, "error": "registry rate limit"})
+    assert u.error == "registry rate limit"
+    assert UpdateInfo.from_api({"updateAvailable": False, "error": ""}).error is None
+    assert UpdateInfo.from_api({}).error is None
+
+
+def test_update_info_stack_error_from_top_level_or_first_failed_service():
+    top = UpdateInfo.from_api({"error": "boom", "services": [{"error": "svc"}]})
+    assert top.error == "boom"
+    svc = UpdateInfo.from_api({"services": ["junk", {"error": ""}, {"error": "svc"}]})
+    assert svc.error == "svc"
+    assert UpdateInfo.from_api({"services": None}).error is None
