@@ -19,9 +19,18 @@ def test_every_workflow_has_read_only_token_permissions():
 
     workflows = sorted((Path(__file__).parent.parent / ".github" / "workflows").glob("*.yml"))
     assert workflows
+    release_job = {"contents": "write", "id-token": "write", "attestations": "write"}
     for path in workflows:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert doc.get("permissions") == {"contents": "read"}, path.name
+        top = doc.get("permissions")
+        assert top in ({}, {"contents": "read"}), path.name
+        for name, job in doc["jobs"].items():
+            perms = job.get("permissions", top)
+            assert perms is not None, f"{path.name}:{name}"
+            if path.name == "release.yml":
+                assert perms == release_job, f"{path.name}:{name}"
+            else:
+                assert perms in ({}, {"contents": "read"}), f"{path.name}:{name}"
 
 
 def test_manifest_fields():
