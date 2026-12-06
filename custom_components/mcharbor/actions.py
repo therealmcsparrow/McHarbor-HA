@@ -1,0 +1,159 @@
+"""Shared runner for stack and container actions (one call per press, never retried)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Literal
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import DeviceInfo
+
+from .api.errors import McHarborApprovalRequired, McHarborError, McHarborPermissionError
+from .api.models import Container, Stack
+from .const import DOMAIN
+from .coordinator import EnvironmentCoordinator
+from .entity import McHarborEntity
+
+if TYPE_CHECKING:
+    from . import McHarborData
+
+_LOGGER = logging.getLogger(__name__)
+
+PERM_STACKS = "stacks.manage"
+PERM_CONTAINERS = "containers.manage"
+
+# A permission name such as "stacks.manage"; anything else is not shown.
+_PERMISSION_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+_MAX_PERMISSION_LEN = 64
+
+
+def _permission_name(err: McHarborPermissionError, fallback: str | None) -> str:
+    """The missing permission's name only; never the raw exception text."""
+    name = err.permission
+    if isinstance(name, str) and len(name) <= _MAX_PERMISSION_LEN and _PERMISSION_RE.match(name):
+        return name
+    return fallback or "unknown"
+
+
+def action_failed() -> HomeAssistantError:
+    return HomeAssistantError(translation_domain=DOMAIN, translation_key="action_failed")
+
+
+async def run_action(
+    hass: HomeAssistant,
+    data: McHarborData,
+    coordinator: EnvironmentCoordinator,
+    *,
+    label: str,
+    entity_id: str,
+    call: Callable[[], Awaitable[None]],
+    permission: str | None = None,
+    refresh_stacks: bool = False,
+) -> None:
+    """Run one API call.
+
+    `permission` names the permission the action needs; it is shown when the server
+    does not say which one is missing. `refresh_stacks` also refetches the stacks
+    (container actions change their stack's status).
+    """
+    try:
+        await call()
+    except McHarborApprovalRequired as err:
+        data.approvals.track(err.hold, label=label, entity_id=entity_id, coordinator=coordinator)
+        return
+    except McHarborPermissionError as err:
+        _LOGGER.warning("%s was denied (%s)", label, type(err).__name__)
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="permission_denied",
+            translation_placeholders={"permission": _permission_name(err, permission)},
+        ) from None
+    except McHarborError as err:
+        _LOGGER.warning("%s failed (%s)", label, type(err).__name__)
+        raise action_failed() from None
+    await coordinator.async_request_refresh()
+    if refresh_stacks:
+        await coordinator.async_request_stacks_refresh()
+
+
+class StackControl(McHarborEntity):
+    """Base of the stack switch and button: one stack, API calls by stack name."""
+
+    def __init__(
+        self, coordinator: EnvironmentCoordinator, device: DeviceInfo, stack_name: str, key: str
+    ) -> None:
+        super().__init__(coordinator, device, key)
+        self._stack_name = stack_name
+
+    @property
+    def _stack(self) -> Stack | None:
+        data = self.coordinator.data
+        return data.stacks.get(self._stack_name) if data is not None else None
+
+    @property
+    def available(self) -> bool:
+        stack = self._stack
+        return super().available and stack is not None and not stack.protected
+
+    async def _run(self, action: Literal["up", "stop", "restart"], verb: str) -> None:
+        data: McHarborData = self.coordinator.config_entry.runtime_data
+        env_id = self.coordinator.env_id
+        name = self._stack_name
+        await run_action(
+            self.hass,
+            data,
+            self.coordinator,
+            label=f"{verb} stack {name}",
+            entity_id=self.entity_id,
+            call=lambda: data.client.stack_action(env_id, name, action),
+            permission=PERM_STACKS,
+        )
+
+
+class ContainerControl(McHarborEntity):
+    """Base of the container switch and button.
+
+    The container Id changes when a container is recreated, so it is read from the
+    coordinator at call time and never cached.
+    """
+
+    def __init__(
+        self,
+        coordinator: EnvironmentCoordinator,
+        device: DeviceInfo,
+        container_name: str,
+        key: str,
+    ) -> None:
+        super().__init__(coordinator, device, key)
+        self._container_name = container_name
+
+    @property
+    def _container(self) -> Container | None:
+        data = self.coordinator.data
+        return data.containers.get(self._container_name) if data is not None else None
+
+    @property
+    def available(self) -> bool:
+        container = self._container
+        return super().available and container is not None and not container.protected
+
+    async def _run(self, action: Literal["start", "stop", "restart"], verb: str) -> None:
+        container = self._container
+        if container is None:
+            raise action_failed()
+        data: McHarborData = self.coordinator.config_entry.runtime_data
+        env_id = self.coordinator.env_id
+        container_id = container.id
+        await run_action(
+            self.hass,
+            data,
+            self.coordinator,
+            label=f"{verb} container {self._container_name}",
+            entity_id=self.entity_id,
+            call=lambda: data.client.container_action(env_id, container_id, action),
+            permission=PERM_CONTAINERS,
+            refresh_stacks=container.stack_name is not None,
+        )

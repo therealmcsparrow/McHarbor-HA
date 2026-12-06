@@ -42,7 +42,12 @@ from .policy import Verdict
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.SENSOR,
+    Platform.SWITCH,
+]
 
 ISSUE_KEY_TOO_BROAD = "key_too_broad"
 ISSUE_KEY_TOO_BROAD_COMMERCIAL = "key_too_broad_commercial"

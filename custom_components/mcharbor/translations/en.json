@@ -59,6 +59,9 @@
     "binary_sensor": {
       "connected": { "name": "Connected" }
     },
+    "button": {
+      "restart": { "name": "Restart" }
+    },
     "sensor": {
       "containers_running": { "name": "Containers running" },
       "status": {
@@ -88,6 +91,17 @@
       },
       "cpu": { "name": "CPU" },
       "memory": { "name": "Memory" }
+    },
+    "switch": {
+      "running": { "name": "Running" }
+    }
+  },
+  "exceptions": {
+    "permission_denied": {
+      "message": "The McHarbor API key lacks the permission {permission}."
+    },
+    "action_failed": {
+      "message": "McHarbor could not run the action. Check the Home Assistant log."
     }
   },
   "issues": {

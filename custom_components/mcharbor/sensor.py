@@ -11,16 +11,14 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import McHarborConfigEntry, McHarborData
-from .api.models import Container
-from .const import DOMAIN
+from . import McHarborConfigEntry
+from .api.models import Container, Stack
 from .coordinator import EnvironmentCoordinator
-from .entity import McHarborEntity, container_device, environment_device, stack_device
+from .entity import McHarborEntity, environment_device, track_new_objects
 
 PARALLEL_UPDATES = 0
 
@@ -52,72 +50,38 @@ async def async_setup_entry(
             ]
         )
         entry.async_on_unload(
-            _track_new_objects(hass, entry, data, env_id, coordinator, async_add_entities)
+            _track_environment(hass, entry, env_id, coordinator, async_add_entities)
         )
 
 
-def _track_new_objects(
+def _track_environment(
     hass: HomeAssistant,
     entry: McHarborConfigEntry,
-    data: McHarborData,
     env_id: str,
     coordinator: EnvironmentCoordinator,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> Callable[[], None]:
-    """Add entities for stacks and containers not seen yet; returns the unsubscribe."""
-    seen: set[str] = set()
-    under_stack: set[str] = set()  # containers already confirmed under their stack
-    devices = dr.async_get(hass)
+    # A function of its own so the factories bind this environment's coordinator.
+    def stack_entities(device: DeviceInfo, stack: Stack) -> list[McHarborEntity]:
+        return [StackStatusSensor(coordinator, device, stack.name)]
 
-    def _reparent(container: Container, name: str) -> None:
-        """Move a container seen before its stack from the environment to the stack."""
-        entry_id = entry.entry_id
-        stack_dev = devices.async_get_device_by_identifier(
-            (DOMAIN, f"{data.instance_id}_stack_{container.stack_name}"), entry_id
-        )
-        if stack_dev is None:
-            return
-        own = devices.async_get_device_by_identifier(
-            (DOMAIN, f"{data.instance_id}_{env_id}_container_{name}"), entry_id
-        )
-        if own is None:
-            return  # entities not added yet; try again on the next update
-        if own.via_device_id != stack_dev.id:
-            devices.async_update_device(own.id, via_device_id=stack_dev.id)
-        under_stack.add(name)
+    def container_entities(device: DeviceInfo, container: Container) -> list[McHarborEntity]:
+        return [
+            ContainerStateSensor(coordinator, device, container.name),
+            ContainerStatsSensor(coordinator, device, container.name, "cpu"),
+            ContainerStatsSensor(coordinator, device, container.name, "memory"),
+        ]
 
-    @callback
-    def _add_new() -> None:
-        snapshot = coordinator.data
-        if snapshot is None:
-            return
-        new: list[McHarborEntity] = []
-        # Stacks first so a container's parent device exists when it is registered.
-        for name, stack in snapshot.stacks.items():
-            if (key := f"stack:{name}") not in seen:
-                seen.add(key)
-                device = stack_device(data, env_id, stack)
-                # Register now so containers of this stack resolve their parent below.
-                devices.async_get_or_create(config_entry_id=entry.entry_id, **device)
-                new.append(StackStatusSensor(coordinator, device, name))
-        for name, container in snapshot.containers.items():
-            if (key := f"container:{name}") not in seen:
-                seen.add(key)
-                device = container_device(data, env_id, container)
-                new.extend(
-                    [
-                        ContainerStateSensor(coordinator, device, name),
-                        ContainerStatsSensor(coordinator, device, name, "cpu"),
-                        ContainerStatsSensor(coordinator, device, name, "memory"),
-                    ]
-                )
-            elif container.stack_name and name not in under_stack:
-                _reparent(container, name)
-        if new:
-            async_add_entities(new)
-
-    _add_new()
-    return coordinator.async_add_listener(_add_new)
+    return track_new_objects(
+        hass,
+        entry,
+        entry.runtime_data,
+        env_id,
+        coordinator,
+        async_add_entities,
+        stack_entities=stack_entities,
+        container_entities=container_entities,
+    )
 
 
 class ContainersRunningSensor(McHarborEntity, SensorEntity):

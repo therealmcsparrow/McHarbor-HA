@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api.models import Container, Environment, Stack
@@ -13,7 +16,7 @@ from .const import DOMAIN
 from .coordinator import EnvironmentCoordinator
 
 if TYPE_CHECKING:
-    from . import McHarborData
+    from . import McHarborConfigEntry, McHarborData
 
 MANUFACTURER = "McHarbor"
 
@@ -84,6 +87,73 @@ def container_device(data: McHarborData, env_id: str, container: Container) -> D
         ),
         _parent_id(data, env_id, *parents),
     )
+
+
+def track_new_objects(
+    hass: HomeAssistant,
+    entry: McHarborConfigEntry,
+    data: McHarborData,
+    env_id: str,
+    coordinator: EnvironmentCoordinator,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+    *,
+    stack_entities: Callable[[DeviceInfo, Stack], list[McHarborEntity] | None],
+    container_entities: Callable[[DeviceInfo, Container], list[McHarborEntity] | None],
+) -> Callable[[], None]:
+    """Add entities for stacks and containers not seen yet; returns the unsubscribe.
+
+    The factories return the entities for one object, or None to skip it for now
+    (it is looked at again on the next update). Containers seen before their stack
+    are moved under the stack device once it exists.
+    """
+    seen: set[str] = set()
+    under_stack: set[str] = set()  # containers already confirmed under their stack
+    devices = dr.async_get(hass)
+
+    def _reparent(container: Container, name: str) -> None:
+        """Move a container seen before its stack from the environment to the stack."""
+        stack_dev = devices.async_get_device_by_identifier(
+            (DOMAIN, f"{data.instance_id}_stack_{container.stack_name}"), entry.entry_id
+        )
+        if stack_dev is None:
+            return
+        own = devices.async_get_device_by_identifier(
+            (DOMAIN, f"{data.instance_id}_{env_id}_container_{name}"), entry.entry_id
+        )
+        if own is None:
+            return  # entities not added yet; try again on the next update
+        if own.via_device_id != stack_dev.id:
+            devices.async_update_device(own.id, via_device_id=stack_dev.id)
+        under_stack.add(name)
+
+    @callback
+    def _add_new() -> None:
+        snapshot = coordinator.data
+        if snapshot is None:
+            return
+        new: list[McHarborEntity] = []
+        # Stacks first so a container's parent device exists when it is registered.
+        for name, stack in snapshot.stacks.items():
+            if (key := f"stack:{name}") not in seen:
+                device = stack_device(data, env_id, stack)
+                # Register now so containers of this stack resolve their parent below.
+                devices.async_get_or_create(config_entry_id=entry.entry_id, **device)
+                if (created := stack_entities(device, stack)) is not None:
+                    seen.add(key)
+                    new.extend(created)
+        for name, container in snapshot.containers.items():
+            if (key := f"container:{name}") not in seen:
+                device = container_device(data, env_id, container)
+                if (created := container_entities(device, container)) is not None:
+                    seen.add(key)
+                    new.extend(created)
+            elif container.stack_name and name not in under_stack:
+                _reparent(container, name)
+        if new:
+            async_add_entities(new)
+
+    _add_new()
+    return coordinator.async_add_listener(_add_new)
 
 
 class McHarborEntity(CoordinatorEntity[EnvironmentCoordinator]):
