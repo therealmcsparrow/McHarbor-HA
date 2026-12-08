@@ -2,6 +2,18 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.4] - 2026-12-08
+
+### Fixed
+
+- Updating (recreating) a container no longer adds an extra device. While McHarbor or Docker Compose recreates a container it briefly has a temporary name (`<name>-old-<time>`, `mcharbor-recreate-…` or `<short id>_<name>`); those are now ignored, and devices earlier versions added for McHarbor's temporary names are removed at startup.
+- A container update entity now shows "up to date" as soon as its install finishes, instead of "unknown". The update check looks up the container's new id itself, and runs right away instead of after a delay.
+- An update that waited for approval is checked again once it has run, instead of showing "update available" until the next scheduled check.
+
+### Added
+
+- Devices of containers that no longer exist can be deleted from the device page. The README troubleshooting section says how.
+
 ## [2026.12.3] - 2026-12-06
 
 ### Fixed

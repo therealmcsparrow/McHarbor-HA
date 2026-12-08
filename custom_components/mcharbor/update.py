@@ -170,7 +170,8 @@ class StackUpdate(_CheckedUpdate, StackControl, UpdateEntity):
         if stack is None or stack.protected or stack.type != MANAGED_STACK:
             raise action_failed()
         if await self._run("update", "Update"):
-            await self._updates.async_request_refresh()
+            # Checked now, so the entity shows the result as soon as the install ends.
+            await self._updates.async_refresh()
 
 
 class ContainerUpdate(_CheckedUpdate, ContainerControl, UpdateEntity):
@@ -207,4 +208,5 @@ class ContainerUpdate(_CheckedUpdate, ContainerControl, UpdateEntity):
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         # The container Id changes on recreate, so _run reads the current one.
         if await self._run("recreate", "Update"):
-            await self._updates.async_request_refresh()
+            # Checked now, so the entity shows the result as soon as the install ends.
+            await self._updates.async_refresh()

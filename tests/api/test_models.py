@@ -20,6 +20,7 @@ from custom_components.mcharbor.api.models import (
     Permissions,
     Stack,
     UpdateInfo,
+    is_transient_name,
     parse_version,
 )
 
@@ -215,3 +216,35 @@ def test_update_info_stack_error_from_top_level_or_first_failed_service():
     svc = UpdateInfo.from_api({"services": ["junk", {"error": ""}, {"error": "svc"}]})
     assert svc.error == "svc"
     assert UpdateInfo.from_api({"services": None}).error is None
+
+
+# ---- transient recreate names ------------------------------------------------
+
+FULL_ID = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    ("name", "cid"),
+    [
+        ("plex-old-1765195200", ""),  # McHarbor: old container during recreate
+        ("mcharbor-recreate-0123456789ab-d4mq2", ""),  # McHarbor: replacement before rename
+        ("0123456789ab_plex", FULL_ID),  # Docker Compose: old container during recreate
+    ],
+)
+def test_transient_recreate_names(name, cid):
+    assert is_transient_name(name, cid)
+
+
+@pytest.mark.parametrize(
+    ("name", "cid"),
+    [
+        ("plex", FULL_ID),
+        ("old-backup", ""),
+        ("plex-old", ""),
+        ("plex-old-12", ""),  # too short to be a unix time
+        ("0123456789ab_plex", ""),  # no id to compare with
+        ("fedcba987654_plex", FULL_ID),  # prefix is not this container's id
+    ],
+)
+def test_regular_names_are_not_transient(name, cid):
+    assert not is_transient_name(name, cid)

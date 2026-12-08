@@ -130,7 +130,11 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
                 raise UpdateFailed(f"environment {self.env_id} not found") from None
             if not environment.connected:
                 raise UpdateFailed(f"environment {self.env_id} is not connected") from None
-            containers = await self.client.get_containers(self.env_id)
+            # Names a container has only while it is recreated would become devices
+            # of their own that outlive the recreate.
+            containers = [
+                c for c in await self.client.get_containers(self.env_id) if not c.transient
+            ]
             try:
                 stacks = await self.client.get_stacks(self.env_id)
             except _STACKS_TOLERATED as err:
@@ -358,13 +362,20 @@ class UpdateCoordinator(DataUpdateCoordinator[UpdateData]):
 
     async def _async_update_data(self) -> UpdateData:
         stack_names = sorted(self._stacks)
-        env_data = self.env.data
         ids: dict[str, str] = {}  # current container id -> name (ids change on recreate)
-        if env_data is not None:
-            for name in sorted(self._containers):
-                if (container := env_data.containers.get(name)) is not None:
-                    ids[container.id] = name
         try:
+            if self._containers:
+                # Listed fresh, not taken from the environment snapshot: right after a
+                # recreate the snapshot can still hold the old, removed id, which the
+                # server would skip, leaving the entity unknown instead of up to date.
+                current = {
+                    c.name: c
+                    for c in await self.client.get_containers(self.env_id)
+                    if not c.transient
+                }
+                for name in sorted(self._containers):
+                    if (container := current.get(name)) is not None:
+                        ids[container.id] = name
             stacks = (
                 await self.client.check_stack_updates(self.env_id, stack_names)
                 if stack_names
