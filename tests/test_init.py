@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 
+from custom_components.mcharbor import async_remove_config_entry_device
 from custom_components.mcharbor.api.models import Permissions
 from custom_components.mcharbor.config_flow import (
     CannotConnect,
@@ -54,6 +55,43 @@ async def test_setup_creates_device_tree(hass):
     assert stack.via_device_id == environment.id
     assert plex.via_device_id == stack.id
     assert solo.via_device_id == environment.id
+
+
+async def test_setup_removes_devices_left_by_recreates(hass):
+    """Devices earlier versions registered for a recreate's temporary name are dropped."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    for name in ("plex-old-1765195200", "mcharbor-recreate-0123456789ab-d4mq2", "gone"):
+        registry.async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_1_container_{name}")}
+        )
+    await setup(hass, entry, make_client())
+
+    assert _device(hass, entry, f"{IID}_1_container_plex-old-1765195200") is None
+    assert _device(hass, entry, f"{IID}_1_container_mcharbor-recreate-0123456789ab-d4mq2") is None
+    # A regular name that is gone stays until the user deletes it.
+    assert _device(hass, entry, f"{IID}_1_container_gone") is not None
+    assert _device(hass, entry, f"{IID}_1_container_plex") is not None
+
+
+async def test_only_devices_of_gone_containers_can_be_deleted(hass):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_1_container_gone")}
+    )
+    await setup(hass, entry, make_client())
+
+    def removable(ident):
+        return async_remove_config_entry_device(hass, entry, _device(hass, entry, ident))
+
+    assert await removable(f"{IID}_1_container_gone")
+    assert not await removable(f"{IID}_1_container_plex")
+    assert not await removable(f"{IID}_stack_media")
+    assert not await removable(f"{IID}_1")
+    assert not await removable(IID)
 
 
 async def test_runtime_data(hass):

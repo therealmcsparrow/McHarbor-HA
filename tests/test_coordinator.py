@@ -113,6 +113,21 @@ async def test_refresh_builds_maps_by_name(hass):
     assert coord.update_interval == FALLBACK_POLL_INTERVAL
 
 
+async def test_refresh_skips_names_that_only_exist_during_recreate(hass):
+    """A recreate's temporary names must not become containers (or devices) of their own."""
+    old_id = "0123456789abcdef0123"
+    client = _client(
+        containers=[
+            _container("c1", "web"),
+            _container(old_id, "web-old-1765195200"),
+            _container("c3", "mcharbor-recreate-0123456789ab-d4mq2"),
+            _container(old_id, "0123456789ab_db"),  # Docker Compose
+        ]
+    )
+    data = await _coord(hass, client)._async_update_data()
+    assert set(data.containers) == {"web"}
+
+
 async def test_stats_fetched_only_when_wanted(hass):
     client = _client()
     coord = _coord(hass, client)

@@ -216,8 +216,7 @@ async def test_install_on_gone_container_raises_without_api_call(hass):
 
 async def test_gone_container_is_skipped_in_check(hass):
     entry, client = await _setup(hass, enable_plex=True)
-    coordinator = entry.runtime_data.environments["1"]
-    coordinator.data = replace(coordinator.data, containers={})
+    client.get_containers.return_value = []
     client.check_container_updates.reset_mock()
     await _check(hass, entry)
     client.check_container_updates.assert_not_awaited()
@@ -367,3 +366,35 @@ async def test_env_recovery_requests_update_check(hass, freezer):
     assert env.last_update_success
     await _tick(hass, freezer, timedelta(seconds=UPDATE_CHECK_DEBOUNCE + 1))
     assert updates.last_update_success
+
+
+async def test_install_reports_up_to_date_when_it_ends(hass):
+    """After a recreate the check uses the new id, even before the snapshot has it."""
+    entry, client = await _setup(hass, enable_plex=True)
+    await _check(hass, entry)
+    assert hass.states.get("update.plex_update").state == "on"
+    # McHarbor recreated the container: a new id, and the new image is current.
+    client.get_containers.return_value = [container("plex", cid="recreated")]
+    client.check_container_updates.return_value = {"recreated": UpdateInfo(False, SHA_B, SHA_B)}
+    await _install(hass, "update.plex_update")
+    # No timer fired: the state is right as soon as the install call returns.
+    client.check_container_updates.assert_awaited_with("1", ["recreated"])
+    state = hass.states.get("update.plex_update")
+    assert state.state == "off"
+    assert state.attributes["installed_version"] == "b" * 12
+
+
+async def test_approved_update_is_checked_after_it_runs(hass, freezer):
+    entry, client = await _setup(hass, enable_plex=True)
+    await _check(hass, entry)
+    client.recreate_container.side_effect = McHarborApprovalRequired(
+        replace(HOLD, category="containers")
+    )
+    await _install(hass, "update.plex_update")
+    item = entry.runtime_data.approvals._tracked["appr-3"]
+    client.get_containers.return_value = [container("plex", cid="recreated")]
+    client.check_container_updates.return_value = {"recreated": UpdateInfo(False, SHA_B, SHA_B)}
+    await entry.runtime_data.approvals._finish(item, "executed", refresh=True)
+    await _tick(hass, freezer, timedelta(seconds=UPDATE_CHECK_DEBOUNCE + 1))
+    client.check_container_updates.assert_awaited_with("1", ["recreated"])
+    assert hass.states.get("update.plex_update").state == "off"

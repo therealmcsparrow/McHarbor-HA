@@ -345,6 +345,7 @@ If a key on a commercial install becomes too broad, the integration shows a repa
 - **Live updates stop.** If the event stream drops, the integration retries with a wait that grows from 2 seconds up to 5 minutes. While it is down, it polls McHarbor every 30 seconds. When the stream is back, it resyncs every 5 minutes. Entities stay available during this. If it does not recover, check that McHarbor is reachable and that the key still has `events.view`.
 - **One environment is unavailable.** Only that environment's entities go unavailable, and its **Connected** sensor turns off. The rest keep working.
 - **Container entities are missing.** They are disabled by default. Enable them in the entity settings. See [Devices and entities](#devices-and-entities).
+- **A device for a container that no longer exists.** Devices stay when their container is removed or renamed. Open the device and choose **Delete**; this works only while the container is gone. Devices that versions before 2026.12.4 added during a container update (names ending in `-old-` and a number, or starting with `mcharbor-recreate-`) are removed when Home Assistant starts.
 - **No switch, button or update entity.** The key needs `containers.manage` or `stacks.manage`, and protected items never get them. Change the key, then reload the entry.
 - **No alert events.** The key needs `alerts.view`. Alerts that were already firing at startup do not fire events. See [Events](#events).
 

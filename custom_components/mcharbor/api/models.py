@@ -137,6 +137,27 @@ class Container:
         m = _HEALTH_RE.search(self.status)
         return m.group(1) if m else None
 
+    @property
+    def transient(self) -> bool:
+        """True for a name that only exists while a container is being recreated."""
+        return is_transient_name(self.name, self.id)
+
+
+# McHarbor's recreate renames the old container to `<name>-old-<unix time>` and
+# creates the replacement as `mcharbor-recreate-<short id>-<operation>` before giving
+# it the original name. Docker Compose renames the old one to `<short id>_<name>`.
+_RECREATE_PREFIX = "mcharbor-recreate-"
+_OLD_SUFFIX_RE = re.compile(r"-old-\d{9,}$")
+_SHORT_ID_LEN = 12
+
+
+def is_transient_name(name: str, container_id: str = "") -> bool:
+    """True for a temporary name a container only has during a recreate."""
+    if name.startswith(_RECREATE_PREFIX) or _OLD_SUFFIX_RE.search(name):
+        return True
+    short = container_id[:_SHORT_ID_LEN]
+    return len(short) == _SHORT_ID_LEN and name.startswith(f"{short}_")
+
 
 @dataclass(frozen=True)
 class ContainerStats:

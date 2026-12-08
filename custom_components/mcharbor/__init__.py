@@ -15,7 +15,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
-from .api.models import Environment, Permissions
+from .api.models import Environment, Permissions, is_transient_name
 from .approvals import ApprovalTracker, async_remove_approval_store
 from .config_flow import (
     CannotConnect,
@@ -227,6 +227,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             device_registry.async_get_or_create(
                 config_entry_id=entry.entry_id, **environment_device(data, environment)
             )
+        _remove_transient_devices(device_registry, entry, data)
 
         for coordinator in coordinators.values():
             listener = EventListener(hass, client, coordinator)
@@ -243,6 +244,44 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         await _async_cleanup(data)
         raise
     return True
+
+
+def _container_name(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str] | None:
+    """(environment id, container name) of a container device of this entry, else None."""
+    for domain, identifier in device.identifiers:
+        if domain != DOMAIN:
+            continue
+        for env_id in data.environments:
+            prefix = f"{data.instance_id}_{env_id}_container_"
+            if identifier.startswith(prefix):
+                return env_id, identifier.removeprefix(prefix)
+    return None
+
+
+def _remove_transient_devices(
+    registry: dr.DeviceRegistry, entry: McHarborConfigEntry, data: McHarborData
+) -> None:
+    """Drop devices registered for a name a container only had during a recreate.
+
+    Earlier versions added those as containers of their own; they never come back.
+    """
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        found = _container_name(data, device)
+        if found is not None and is_transient_name(found[1]):
+            registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: McHarborConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a container device whose container no longer exists."""
+    data = entry.runtime_data
+    found = _container_name(data, device)
+    if found is None:
+        return False  # instance, environment and stack devices stay
+    env_id, name = found
+    snapshot = data.environments[env_id].data
+    return snapshot is not None and name not in snapshot.containers
 
 
 async def _async_cleanup(data: McHarborData) -> None:

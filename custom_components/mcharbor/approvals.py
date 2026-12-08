@@ -363,6 +363,11 @@ class ApprovalTracker:
         if refresh and item.coordinator is not None:
             await item.coordinator.async_request_refresh()
             await item.coordinator.async_request_stacks_refresh()
+            # An approved update changes what the update entity should show; without
+            # a check it would say "update available" until the next interval.
+            updates = self._data.updates.get(item.coordinator.env_id)
+            if updates is not None and (item.entity_id or "").startswith("update."):
+                await updates.async_request_refresh()
 
     # ---- helpers --------------------------------------------------------
 
