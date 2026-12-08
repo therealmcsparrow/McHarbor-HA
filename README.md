@@ -114,6 +114,7 @@ Open the entry and choose **Configure**.
 | Environments | what you chose at setup | At least one |
 | Update check interval (hours) | 6 | Minimum 1. Controls how often image update checks run. |
 | Alert notifications | on | Turns the Home Assistant notification for new alerts on or off. Events are always sent. |
+| Remove devices of deleted containers and stacks after (days) | 0 | 0 is never. Otherwise a container or stack device is removed once McHarbor has not had it for this many days. The count survives restarts and starts over if it comes back. An environment that cannot be read never counts as gone. |
 
 ## Devices and entities
 
@@ -345,7 +346,7 @@ If a key on a commercial install becomes too broad, the integration shows a repa
 - **Live updates stop.** If the event stream drops, the integration retries with a wait that grows from 2 seconds up to 5 minutes. While it is down, it polls McHarbor every 30 seconds. When the stream is back, it resyncs every 5 minutes. Entities stay available during this. If it does not recover, check that McHarbor is reachable and that the key still has `events.view`.
 - **One environment is unavailable.** Only that environment's entities go unavailable, and its **Connected** sensor turns off. The rest keep working.
 - **Container entities are missing.** They are disabled by default. Enable them in the entity settings. See [Devices and entities](#devices-and-entities).
-- **A device for a container that no longer exists.** Devices stay when their container is removed or renamed. Open the device and choose **Delete**; this works only while the container is gone. Devices that versions before 2026.12.4 added during a container update (names ending in `-old-` and a number, or starting with `mcharbor-recreate-`) are removed when Home Assistant starts.
+- **A device for a container or stack that no longer exists.** Deleting or renaming a container or stack in McHarbor does not remove it from Home Assistant: the device stays and its entities become unavailable. Open the device and choose **Delete**; this works only while the container or stack is gone. To have this done for you, set **Remove devices of deleted containers and stacks after (days)** in the integration's options. Devices that versions before 2026.12.4 added during a container update (names ending in `-old-` and a number, or starting with `mcharbor-recreate-`) are removed when Home Assistant starts.
 - **No switch, button or update entity.** The key needs `containers.manage` or `stacks.manage`, and protected items never get them. Change the key, then reload the entry.
 - **No alert events.** The key needs `alerts.view`. Alerts that were already firing at startup do not fire events. See [Events](#events).
 

@@ -126,10 +126,12 @@
         "data": {
           "environments": "Environments",
           "update_interval_hours": "Update check interval (hours)",
-          "alert_notifications": "Alert notifications"
+          "alert_notifications": "Alert notifications",
+          "remove_gone_days": "Remove devices of deleted containers and stacks after (days)"
         },
         "data_description": {
-          "update_interval_hours": "How often to check for image updates. Minimum 1 hour."
+          "update_interval_hours": "How often to check for image updates. Minimum 1 hour.",
+          "remove_gone_days": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many days. 0 never removes it; you can still delete it yourself from the device page."
         }
       }
     },

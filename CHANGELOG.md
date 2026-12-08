@@ -2,6 +2,13 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.5] - 2026-12-08
+
+### Added
+
+- Devices of stacks that no longer exist can be deleted from the device page, like those of containers.
+- Option **Remove devices of deleted containers and stacks after (days)**: removes the device of a container or stack once it has been gone from McHarbor that long. Off (0) by default.
+
 ## [2026.12.4] - 2026-12-08
 
 ### Fixed

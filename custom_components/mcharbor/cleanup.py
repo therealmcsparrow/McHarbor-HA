@@ -1,0 +1,165 @@
+"""Devices of containers and stacks that are gone from McHarbor."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .api.models import is_transient_name
+from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from . import McHarborConfigEntry, McHarborData
+
+_LOGGER = logging.getLogger(__name__)
+
+_STORE_VERSION = 1
+
+
+def container_name(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str] | None:
+    """(environment id, container name) of a container device of this entry, else None."""
+    for domain, identifier in device.identifiers:
+        if domain != DOMAIN:
+            continue
+        for env_id in data.environments:
+            prefix = f"{data.instance_id}_{env_id}_container_"
+            if identifier.startswith(prefix):
+                return env_id, identifier.removeprefix(prefix)
+    return None
+
+
+def stack_name(data: McHarborData, device: dr.DeviceEntry) -> str | None:
+    """Stack name of a stack device of this entry, else None."""
+    prefix = f"{data.instance_id}_stack_"
+    for domain, identifier in device.identifiers:
+        if domain == DOMAIN and identifier.startswith(prefix):
+            return identifier.removeprefix(prefix)
+    return None
+
+
+def gone(data: McHarborData, device: dr.DeviceEntry) -> bool | None:
+    """Whether McHarbor no longer has a container or stack device's object.
+
+    True when gone, False when it is there, and None when that cannot be told: an
+    environment that was not read successfully, or not a container or stack device.
+    """
+    if (found := container_name(data, device)) is not None:
+        env_id, name = found
+        coordinator = data.environments[env_id]
+        if not coordinator.last_update_success or coordinator.data is None:
+            return None
+        return name not in coordinator.data.containers
+    if (stack := stack_name(data, device)) is not None:
+        # Stack names are unique per instance, so the device names no environment:
+        # it is there if any environment has it, and gone only if every one was read.
+        unread = False
+        for coordinator in data.environments.values():
+            if not coordinator.last_update_success or coordinator.data is None:
+                unread = True
+            elif stack in coordinator.data.stacks:
+                return False
+        return None if unread else True
+    return None
+
+
+def remove_transient_devices(
+    registry: dr.DeviceRegistry, entry: McHarborConfigEntry, data: McHarborData
+) -> None:
+    """Drop devices registered for a name a container only had during a recreate.
+
+    Earlier versions added those as containers of their own; they never come back.
+    """
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        found = container_name(data, device)
+        if found is not None and is_transient_name(found[1]):
+            registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+
+
+def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
+    return Store(hass, _STORE_VERSION, f"{DOMAIN}_gone_{entry_id}")
+
+
+async def async_remove_gone_store(hass: HomeAssistant, entry_id: str) -> None:
+    """Delete the stored "gone since" times of an entry."""
+    await _store(hass, entry_id).async_remove()
+
+
+class GoneDeviceRemover:
+    """Removes a container or stack device once its object is gone for `after`.
+
+    When each device was first seen gone is stored, so a restart of Home Assistant
+    does not restart the wait. Seen again before the time is up clears it.
+    """
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: McHarborConfigEntry,
+        data: McHarborData,
+        after: timedelta,
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._data = data
+        self._after = after
+        self._store = _store(hass, entry.entry_id)
+        self._since: dict[str, datetime] = {}  # device identifier -> first seen gone
+
+    async def async_load(self) -> None:
+        stored = await self._store.async_load() or {}
+        since = stored.get("since")
+        for identifier, value in (since if isinstance(since, dict) else {}).items():
+            if isinstance(identifier, str) and isinstance(value, str):
+                if (parsed := dt_util.parse_datetime(value)) is not None:
+                    self._since[identifier] = parsed
+
+    def start(self) -> None:
+        """Check on every environment update (and once now); stops on unload."""
+        for coordinator in self._data.environments.values():
+            self._entry.async_on_unload(coordinator.async_add_listener(self.check))
+        self.check()
+
+    @callback
+    def check(self) -> None:
+        registry = dr.async_get(self._hass)
+        now = dt_util.utcnow()
+        changed = False
+        keep: set[str] = set()  # gone, or not known; their time stays
+        for device in dr.async_entries_for_config_entry(registry, self._entry.entry_id):
+            identifier = next((i for d, i in device.identifiers if d == DOMAIN), None)
+            if identifier is None:
+                continue
+            state = gone(self._data, device)
+            if state is not True:
+                if state is None:
+                    keep.add(identifier)  # an unreadable environment never restarts the wait
+                continue
+            keep.add(identifier)
+            since = self._since.get(identifier)
+            if since is None:
+                self._since[identifier] = now
+                changed = True
+            elif now - since >= self._after:
+                _LOGGER.info("Removing device %s: gone from McHarbor since %s", device.name, since)
+                registry.async_update_device(device.id, remove_config_entry_id=self._entry.entry_id)
+                del self._since[identifier]
+                changed = True
+        # Back again, or the device was deleted: forget the time.
+        for identifier in set(self._since) - keep:
+            del self._since[identifier]
+            changed = True
+        if changed:
+            # Written now, not delayed: changes are rare, and a reload right after
+            # must read them back.
+            self._hass.async_create_task(
+                self._store.async_save(
+                    {"since": {i: t.isoformat() for i, t in self._since.items()}}
+                ),
+                f"{DOMAIN}_save_gone_devices",
+            )

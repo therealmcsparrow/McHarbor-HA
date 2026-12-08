@@ -17,6 +17,7 @@ from custom_components.mcharbor.const import (
     CONF_ALERT_NOTIFICATIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
+    CONF_REMOVE_GONE_DAYS,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
@@ -213,6 +214,7 @@ async def test_options_flow_updates_and_rejects_interval_below_1(hass, mock_clie
             CONF_ENVIRONMENTS: ["1", "2"],
             CONF_UPDATE_INTERVAL_HOURS: 12,
             CONF_ALERT_NOTIFICATIONS: False,
+            CONF_REMOVE_GONE_DAYS: 30,
         },
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -220,6 +222,7 @@ async def test_options_flow_updates_and_rejects_interval_below_1(hass, mock_clie
         CONF_ENVIRONMENTS: ["1", "2"],
         CONF_UPDATE_INTERVAL_HOURS: 12,
         CONF_ALERT_NOTIFICATIONS: False,
+        CONF_REMOVE_GONE_DAYS: 30,
     }
 
 

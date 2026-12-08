@@ -39,12 +39,15 @@ from .const import (
     CONF_ALERT_NOTIFICATIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
+    CONF_REMOVE_GONE_DAYS,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
     DEFAULT_ALERT_NOTIFICATIONS,
+    DEFAULT_REMOVE_GONE_DAYS,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    MAX_REMOVE_GONE_DAYS,
     MIN_MCHARBOR_VERSION,
     MIN_UPDATE_INTERVAL_HOURS,
     REQUIRED_PERMISSIONS,
@@ -365,7 +368,7 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
 
 
 class McHarborOptionsFlow(OptionsFlowWithReload):
-    """Environments, update-check interval and alert notifications."""
+    """Environments, update-check interval, alert notifications and device removal."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         current = self.config_entry.options
@@ -401,6 +404,21 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                     CONF_ALERT_NOTIFICATIONS,
                     default=current.get(CONF_ALERT_NOTIFICATIONS, DEFAULT_ALERT_NOTIFICATIONS),
                 ): bool,
+                vol.Required(
+                    CONF_REMOVE_GONE_DAYS,
+                    default=current.get(CONF_REMOVE_GONE_DAYS, DEFAULT_REMOVE_GONE_DAYS),
+                ): vol.All(
+                    NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            max=MAX_REMOVE_GONE_DAYS,
+                            step=1,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="days",
+                        )
+                    ),
+                    vol.Coerce(int),
+                ),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -15,8 +16,14 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
-from .api.models import Environment, Permissions, is_transient_name
+from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker, async_remove_approval_store
+from .cleanup import (
+    GoneDeviceRemover,
+    async_remove_gone_store,
+    gone,
+    remove_transient_devices,
+)
 from .config_flow import (
     CannotConnect,
     InvalidAuth,
@@ -30,11 +37,14 @@ from .const import (
     ALLOWED_PERMISSIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
+    CONF_REMOVE_GONE_DAYS,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
+    DEFAULT_REMOVE_GONE_DAYS,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    MAX_REMOVE_GONE_DAYS,
     MIN_UPDATE_INTERVAL_HOURS,
     USER_AGENT,
 )
@@ -99,6 +109,13 @@ def _extra_permissions(perms: Permissions) -> str:
     if len(text) > _MAX_PLACEHOLDER_LEN:
         text = text[: _MAX_PLACEHOLDER_LEN - 1] + "…"
     return text
+
+
+def _remove_gone_days(entry: ConfigEntry) -> int:
+    value = entry.options.get(CONF_REMOVE_GONE_DAYS, DEFAULT_REMOVE_GONE_DAYS)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return DEFAULT_REMOVE_GONE_DAYS
+    return min(MAX_REMOVE_GONE_DAYS, max(0, int(value)))
 
 
 def _update_interval_hours(entry: ConfigEntry) -> int:
@@ -227,7 +244,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             device_registry.async_get_or_create(
                 config_entry_id=entry.entry_id, **environment_device(data, environment)
             )
-        _remove_transient_devices(device_registry, entry, data)
+        remove_transient_devices(device_registry, entry, data)
+        if days := _remove_gone_days(entry):
+            remover = GoneDeviceRemover(hass, entry, data, timedelta(days=days))
+            await remover.async_load()
+            remover.start()
+        else:
+            await async_remove_gone_store(hass, entry.entry_id)
 
         for coordinator in coordinators.values():
             listener = EventListener(hass, client, coordinator)
@@ -246,42 +269,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
     return True
 
 
-def _container_name(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str] | None:
-    """(environment id, container name) of a container device of this entry, else None."""
-    for domain, identifier in device.identifiers:
-        if domain != DOMAIN:
-            continue
-        for env_id in data.environments:
-            prefix = f"{data.instance_id}_{env_id}_container_"
-            if identifier.startswith(prefix):
-                return env_id, identifier.removeprefix(prefix)
-    return None
-
-
-def _remove_transient_devices(
-    registry: dr.DeviceRegistry, entry: McHarborConfigEntry, data: McHarborData
-) -> None:
-    """Drop devices registered for a name a container only had during a recreate.
-
-    Earlier versions added those as containers of their own; they never come back.
-    """
-    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
-        found = _container_name(data, device)
-        if found is not None and is_transient_name(found[1]):
-            registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
-
-
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: McHarborConfigEntry, device: dr.DeviceEntry
 ) -> bool:
-    """Allow deleting a container device whose container no longer exists."""
-    data = entry.runtime_data
-    found = _container_name(data, device)
-    if found is None:
-        return False  # instance, environment and stack devices stay
-    env_id, name = found
-    snapshot = data.environments[env_id].data
-    return snapshot is not None and name not in snapshot.containers
+    """Allow deleting a container or stack device whose object no longer exists."""
+    return gone(entry.runtime_data, device) is True
 
 
 async def _async_cleanup(data: McHarborData) -> None:
@@ -314,6 +306,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:
-    """Drop the repair issues and the approval id store of a removed entry."""
+    """Drop the repair issues and the stores of a removed entry."""
     _delete_issues(hass, entry)
     await async_remove_approval_store(hass, entry)
+    await async_remove_gone_store(hass, entry.entry_id)
