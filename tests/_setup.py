@@ -94,12 +94,12 @@ def result(envs=None, perms=NARROW, verdict=Verdict.OK, tier="homelab") -> Valid
     )
 
 
-def make_entry(selected=("1",)) -> MockConfigEntry:
+def make_entry(selected=("1",), **options) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
         unique_id=IID,
         data={CONF_URL: "http://mcharbor.local", CONF_API_KEY: API_KEY, CONF_VERIFY_SSL: True},
-        options={CONF_ENVIRONMENTS: list(selected)},
+        options={CONF_ENVIRONMENTS: list(selected), **options},
     )
 
 

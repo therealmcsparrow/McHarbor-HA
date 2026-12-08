@@ -75,23 +75,36 @@ async def test_setup_removes_devices_left_by_recreates(hass):
     assert _device(hass, entry, f"{IID}_1_container_plex") is not None
 
 
-async def test_only_devices_of_gone_containers_can_be_deleted(hass):
+async def test_only_devices_of_gone_containers_and_stacks_can_be_deleted(hass):
     entry = make_entry()
     entry.add_to_hass(hass)
     registry = dr.async_get(hass)
-    registry.async_get_or_create(
-        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_1_container_gone")}
-    )
+    for ident in (f"{IID}_1_container_gone", f"{IID}_stack_gone"):
+        registry.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, ident)})
     await setup(hass, entry, make_client())
 
     def removable(ident):
         return async_remove_config_entry_device(hass, entry, _device(hass, entry, ident))
 
     assert await removable(f"{IID}_1_container_gone")
+    assert await removable(f"{IID}_stack_gone")
     assert not await removable(f"{IID}_1_container_plex")
     assert not await removable(f"{IID}_stack_media")
     assert not await removable(f"{IID}_1")
     assert not await removable(IID)
+
+
+async def test_stack_device_stays_while_an_environment_is_unread(hass):
+    """A stack may live in an environment that has no data yet; it is not known gone."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_stack_gone")}
+    )
+    await setup(hass, entry, make_client())
+    entry.runtime_data.environments["1"].data = None
+    device = _device(hass, entry, f"{IID}_stack_gone")
+    assert not await async_remove_config_entry_device(hass, entry, device)
 
 
 async def test_runtime_data(hass):

@@ -22,10 +22,14 @@ CONF_VERIFY_SSL = "verify_ssl"
 CONF_ENVIRONMENTS = "environments"
 CONF_UPDATE_INTERVAL_HOURS = "update_interval_hours"
 CONF_ALERT_NOTIFICATIONS = "alert_notifications"
+# Days a container or stack must be gone before its device is removed; 0 is never.
+CONF_REMOVE_GONE_DAYS = "remove_gone_days"
 
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
 MIN_UPDATE_INTERVAL_HOURS = 1
 DEFAULT_ALERT_NOTIFICATIONS = True
+DEFAULT_REMOVE_GONE_DAYS = 0
+MAX_REMOVE_GONE_DAYS = 365
 
 RESYNC_INTERVAL = timedelta(minutes=5)
 FALLBACK_POLL_INTERVAL = timedelta(seconds=30)
