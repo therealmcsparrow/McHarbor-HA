@@ -60,25 +60,43 @@ Required:
 | Permission | Used for |
 |---|---|
 | `environments.view` | List environments |
-| `containers.view` | Container state and stats |
-| `stacks.view` | Stack state |
+| `containers.view` | Container state and stats, container update checks |
+| `stacks.view` | Stack state, stack update checks |
 | `events.view` | The live event stream |
 
 Optional:
 
 | Permission | What it adds |
 |---|---|
-| `containers.manage` | Container switch, restart button and update install, and the environment's start, stop and restart all containers buttons |
-| `stacks.manage` | Stack switch, restart button and update install |
+| `host.view` | The environment's host sensors: Host CPU, Host memory, Host load, Host disk, Host memory used, Host disk used, Docker version, Operating system and Last boot. Read-only. |
 | `alerts.view` | Alert events, notifications and the Firing alerts sensor |
-| `host.view` | The environment's host sensors: CPU, memory, load, disk, Docker version, operating system and last boot |
+| `containers.manage` | Container switch, restart button and update install, and the environment's Start all containers, Stop all containers and Restart all containers buttons |
+| `stacks.manage` | Stack switch, restart button and update install |
 | `account.self.manage` | Lets Home Assistant run an approved action. See the warning below. |
 
-Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration.
+Permissions can be scoped to environments in McHarbor. The integration checks each environment on its own: an environment where the key lacks `host.view` gets no host sensors, and one where it lacks a `manage` permission gets no control entities for it.
+
+Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration. Update entities still show whether an update is available with only the view permissions; installing one needs `containers.manage` or `stacks.manage`.
+
+Not needed: `updates.view`. The integration accepts a key that has it, but never uses it.
+
+Which permission each entity needs:
+
+| Entities | Needs |
+|---|---|
+| Connected, Containers running, Containers stopped, Containers paused, Containers, Stacks | Required permissions only |
+| Stack and container State, Status, CPU, Memory, and Update (check only) | Required permissions only |
+| Host CPU, Host memory, Host load, Host disk, Host memory used, Host disk used, Docker version, Operating system, Last boot | `host.view` |
+| Firing alerts, `mcharbor_alert` events | `alerts.view` |
+| Container Running switch, Restart button, Update install; environment Start, Stop and Restart all containers buttons | `containers.manage` |
+| Stack Running switch, Restart button, Update install | `stacks.manage` |
+| Running an approved action from Home Assistant | `account.self.manage` |
+
+After you change the key's permissions in McHarbor, reload the integration entry so Home Assistant reads them again.
 
 > **Warning about `containers.manage` and `stacks.manage`.** In McHarbor these permissions allow much more than start, stop, restart and update. They also allow exec into containers, creating containers, and editing and deploying compose stacks. Home Assistant never does any of this, but a leaked key with these permissions can. That can mean root on the Docker host. Treat a key with either permission like a root credential.
 >
-> **Recommendation:** if you only want to monitor, create a read-only key with just the required view permissions (`environments.view`, `containers.view`, `stacks.view`, `events.view`) and add `alerts.view` if you want alerts. Do not add any `manage` permission to it.
+> **Recommendation:** if you only want to monitor, create a read-only key with just the required view permissions (`environments.view`, `containers.view`, `stacks.view`, `events.view`). Add `host.view` if you want the host sensors and `alerts.view` if you want alerts. Both are read-only. Do not add any `manage` permission to it.
 
 > **Warning about `account.self.manage`.** This permission lets Home Assistant run an action after someone approves it in McHarbor. It also grants account self-management. If the key leaks, an attacker could abuse that permission to take over the account. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor.
 

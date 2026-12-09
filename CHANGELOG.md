@@ -15,6 +15,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Environment host sensors, with `host.view` on the key: Host CPU, Host memory, Host load, Host disk, Host memory used, Host disk used, Docker version, Operating system and Last boot. Polled every 60 seconds.
 - Environment buttons Start all containers, Stop all containers and Restart all containers, with `containers.manage`. Disabled by default. They skip protected containers, and stop and restart skip the Home Assistant container.
 
+### Changed
+
+- README: the API key section now lists `host.view`, has a table of which permission each entity needs, and says that `updates.view` is not needed.
+
 ## [2026.12.5] - 2026-12-08
 
 ### Added
