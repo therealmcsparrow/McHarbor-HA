@@ -68,9 +68,10 @@ Optional:
 
 | Permission | What it adds |
 |---|---|
-| `containers.manage` | Container switch, restart button and update install |
+| `containers.manage` | Container switch, restart button and update install, and the environment's start, stop and restart all containers buttons |
 | `stacks.manage` | Stack switch, restart button and update install |
 | `alerts.view` | Alert events, notifications and the Firing alerts sensor |
+| `host.view` | The environment's host sensors: CPU, memory, load, disk, Docker version, operating system and last boot |
 | `account.self.manage` | Lets Home Assistant run an approved action. See the warning below. |
 
 Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration.
@@ -125,7 +126,14 @@ To avoid flooding Home Assistant, container entities are disabled by default. En
 | Device | Entity | Type | Default | Needs |
 |---|---|---|---|---|
 | Environment | Connected | Binary sensor (connectivity) | Enabled | view |
-| Environment | Containers running | Sensor | Enabled | view |
+| Environment | Containers running, Containers stopped, Containers, Stacks | Sensors (counts). Stopped counts `created`, `exited` and `dead` containers. | Enabled | view |
+| Environment | Containers paused | Sensor (count) | Disabled | view |
+| Environment | Host CPU, Host memory, Host disk | Sensors (percent). Host disk has a `path` attribute. | Enabled | `host.view` |
+| Environment | Host load (1 min) | Sensor | Enabled | `host.view` |
+| Environment | Host load (5 min), Host load (15 min) | Sensors | Disabled | `host.view` |
+| Environment | Host memory used, Host disk used | Sensors (GiB). The `total` attribute holds the size in bytes. | Disabled | `host.view` |
+| Environment | Docker version, Operating system, Last boot | Diagnostic sensors. Operating system has `kernel`, `architecture`, `hostname` and `cpus` attributes. | Enabled | `host.view` |
+| Environment | Start all containers, Stop all containers, Restart all containers | Buttons | Disabled | `containers.manage` |
 | Environment | Firing alerts | Sensor. The `alerts` attribute lists name, severity, subject and message. | Enabled | `alerts.view` |
 | Stack | Status | Sensor: `running`, `partial`, `stopped`, `unknown` | Enabled | view |
 | Stack | Running | Switch | Enabled | `stacks.manage` |
@@ -142,9 +150,12 @@ Notes:
 - The stack **Running** switch is on when the stack is `running` or `partial`. Turning it on for a `partial` stack starts the rest.
 - Stats are fetched only while at least one CPU or Memory sensor is enabled.
 - Update checks cover only the stacks and containers whose update entity is enabled. This keeps you inside registry rate limits.
+- McHarbor finds updates by comparing image digests, so the version number of the new image is not known. The installed version is the image's version label (`org.opencontainers.image.version`, for example `1.41.2`) when the image has one, otherwise its tag and the first 12 characters of its digest, for example `latest (3f2a9c81b7d0)`. The latest version is the tag and the new image's digest. A stack with several services names the service that has an update, for example `db: 16.4`, and its release notes list every service with an update.
 - Only stacks McHarbor manages get an Update entity. A container update pulls the image and recreates the container.
 - Containers and stacks that McHarbor marks as protected (its own components) keep their state sensors but get no switch, button or update entity.
 - An offline environment makes only its own entities unavailable. Its **Connected** sensor turns off.
+- Host sensors are polled every 60 seconds. Host disk is unavailable when McHarbor cannot read the disk of that host.
+- **Start all containers** starts the containers that are `created` or `exited`. **Stop all containers** stops those that are `running`, `paused` or `restarting`. **Restart all containers** restarts the `running` ones. All three skip protected containers, and stop and restart also skip the Home Assistant container itself (an image named `home-assistant` or `homeassistant`), so Home Assistant does not stop itself. If some containers fail, the rest still run and the error names the ones that failed.
 
 ## Events
 
@@ -346,8 +357,9 @@ If a key on a commercial install becomes too broad, the integration shows a repa
 - **Live updates stop.** If the event stream drops, the integration retries with a wait that grows from 2 seconds up to 5 minutes. While it is down, it polls McHarbor every 30 seconds. When the stream is back, it resyncs every 5 minutes. Entities stay available during this. If it does not recover, check that McHarbor is reachable and that the key still has `events.view`.
 - **One environment is unavailable.** Only that environment's entities go unavailable, and its **Connected** sensor turns off. The rest keep working.
 - **Container entities are missing.** They are disabled by default. Enable them in the entity settings. See [Devices and entities](#devices-and-entities).
-- **A device for a container or stack that no longer exists.** Deleting or renaming a container or stack in McHarbor does not remove it from Home Assistant: the device stays and its entities become unavailable. Open the device and choose **Delete**; this works only while the container or stack is gone. To have this done for you, set **Remove devices of deleted containers and stacks after (days)** in the integration's options. Devices that versions before 2026.12.4 added during a container update (names ending in `-old-` and a number, or starting with `mcharbor-recreate-`) are removed when Home Assistant starts.
+- **A device for a container or stack that no longer exists.** Deleting or renaming a container or stack in McHarbor does not remove it from Home Assistant: the device stays and its entities become unavailable. Open the device and choose **Delete**; this works only while the container or stack is gone. To have this done for you, set **Remove devices of deleted containers and stacks after (days)** in the integration's options. Devices that earlier versions added during a container or stack update (names ending in `-old-` and a number, starting with `mcharbor-recreate-`, `mcharbor-compose-helper-` or `mcharbor-agent-recreate-helper-`, or starting with a 12-character container id and `_`) are removed when Home Assistant starts.
 - **No switch, button or update entity.** The key needs `containers.manage` or `stacks.manage`, and protected items never get them. Change the key, then reload the entry.
+- **No host sensors.** The key needs `host.view`. Change the key, then reload the entry.
 - **No alert events.** The key needs `alerts.view`. Alerts that were already firing at startup do not fire events. See [Events](#events).
 
 ### Actions fail or do not run

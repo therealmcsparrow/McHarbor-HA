@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
+from custom_components.mcharbor.api.models import HostDisk, Permissions
 from custom_components.mcharbor.const import DOMAIN
 from tests._setup import (
+    HOST_INFO,
     IID,
+    NARROW,
     container,
     make_client,
     make_entry,
     pre_enable,
+    result,
     setup,
     stack,
 )
@@ -176,3 +183,108 @@ async def test_container_whose_stack_is_never_listed_stays_under_environment(has
     assert er.async_get(hass).async_get_entity_id(
         "sensor", DOMAIN, f"{IID}_1_container_plex_state"
     )
+
+
+# ---- environment counts ------------------------------------------------------
+
+
+async def test_environment_counts(hass):
+    client = make_client(
+        containers=[
+            container("a"),
+            container("b", state="exited"),
+            container("c", state="created"),
+            container("d", state="paused"),
+            container("e", stack=None),
+        ],
+        stacks=[stack("media"), stack("tools")],
+    )
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    pre_enable(hass, entry, "sensor", "1_containers_paused", "local_containers_paused")
+    await setup(hass, entry, client)
+    assert hass.states.get("sensor.local_containers_running").state == "2"
+    assert hass.states.get("sensor.local_containers_stopped").state == "2"
+    assert hass.states.get("sensor.local_containers_paused").state == "1"
+    assert hass.states.get("sensor.local_containers").state == "5"
+    assert hass.states.get("sensor.local_stacks").state == "2"
+
+
+# ---- host ----------------------------------------------------------------------
+
+HOST = Permissions(
+    permissions=NARROW.permissions | {"host.view"}, wildcard=False, environments={}
+)
+
+
+async def _setup_host(hass, client, *enable):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    for key in enable:
+        pre_enable(hass, entry, "sensor", f"1_{key}", f"local_{key}")
+    await setup(hass, entry, client, validation=result(perms=HOST))
+    return entry
+
+
+async def test_no_host_sensors_without_host_view(hass):
+    client = make_client()
+    await setup(hass, make_entry(), client)
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{IID}_1_host_cpu") is None
+    client.get_host_info.assert_not_awaited()
+
+
+async def test_host_sensors(hass):
+    client = make_client()
+    await _setup_host(hass, client, "host_memory_used", "host_load_5", "host_disk_used")
+    assert hass.states.get("sensor.local_host_cpu").state == "12.34"
+    assert hass.states.get("sensor.local_host_memory").state == "45.6"
+    used = hass.states.get("sensor.local_host_memory_used")
+    # Pre-enabled by hand, so the suggested GiB unit is not stored: raw bytes.
+    assert int(used.state) == 4 * 1024**3
+    assert used.attributes["total"] == 16 * 1024**3
+    assert hass.states.get("sensor.local_host_load_1_min").state == "0.5"
+    assert hass.states.get("sensor.local_host_load_5").state == "0.75"
+    disk = hass.states.get("sensor.local_host_disk")
+    assert disk.state == "40.0" and disk.attributes["path"] == "/"
+    assert int(hass.states.get("sensor.local_host_disk_used").state) == 200 * 1024**3
+    assert hass.states.get("sensor.local_docker_version").state == "27.3.1"
+    system = hass.states.get("sensor.local_operating_system")
+    assert system.state == "Debian GNU/Linux 12 (bookworm)"
+    assert system.attributes["kernel"] == "6.1.0-28-amd64"
+    assert system.attributes["cpus"] == 8
+
+
+async def test_host_load_15_disabled_by_default(hass):
+    await _setup_host(hass, make_client())
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{IID}_1_host_load_15")
+    assert registry.async_get(entity_id).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+
+
+async def test_host_disk_unavailable_when_not_read(hass):
+    client = make_client()
+    client.get_host_disk.return_value = HostDisk(
+        state="unsupported", path=None, used=None, total=None, percent=None
+    )
+    await _setup_host(hass, client)
+    assert hass.states.get("sensor.local_host_disk").state == "unavailable"
+    assert hass.states.get("sensor.local_host_cpu").state == "12.34"
+
+
+async def test_host_last_boot_is_stable_between_polls(hass):
+    client = make_client()
+    entry = await _setup_host(hass, client)
+    first = hass.states.get("sensor.local_last_boot").state
+    boot = dt_util.parse_datetime(first)
+    assert abs((dt_util.utcnow() - boot).total_seconds() - 3600) < 5
+    # The next poll reads uptime a few seconds later: the same boot.
+    client.get_host_info.return_value = replace(HOST_INFO, uptime=3610)
+    await entry.runtime_data.hosts["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.local_last_boot").state == first
+    # A reboot moves it.
+    client.get_host_info.return_value = replace(HOST_INFO, uptime=10)
+    await entry.runtime_data.hosts["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.local_last_boot").state != first

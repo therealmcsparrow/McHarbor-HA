@@ -17,7 +17,10 @@ from custom_components.mcharbor.api.models import (
     ContainerStats,
     Environment,
     Health,
+    HostDisk,
+    HostInfo,
     Permissions,
+    ServiceUpdate,
     Stack,
     UpdateInfo,
     is_transient_name,
@@ -220,31 +223,120 @@ def test_update_info_stack_error_from_top_level_or_first_failed_service():
 
 # ---- transient recreate names ------------------------------------------------
 
-FULL_ID = "0123456789abcdef0123456789abcdef"
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "plex-old-1765195200",  # McHarbor: old container during recreate
+        "mcharbor-recreate-0123456789ab-d4mq2",  # McHarbor: replacement before rename
+        "0123456789ab_plex",  # Docker Compose v1: old container during recreate
+        # Docker Compose v2: the replacement, named after the id of the one it replaces
+        "fedcba987654_media-plex-1",
+        "mcharbor-compose-helper-d4mq2abc",  # McHarbor self-update helper
+        "mcharbor-compose-helper-d4mq2abc-watchdog",
+        "mcharbor-agent-recreate-helper-1765195200123456789",
+    ],
+)
+def test_transient_recreate_names(name):
+    assert is_transient_name(name)
 
 
 @pytest.mark.parametrize(
-    ("name", "cid"),
+    "name",
     [
-        ("plex-old-1765195200", ""),  # McHarbor: old container during recreate
-        ("mcharbor-recreate-0123456789ab-d4mq2", ""),  # McHarbor: replacement before rename
-        ("0123456789ab_plex", FULL_ID),  # Docker Compose: old container during recreate
+        "plex",
+        "old-backup",
+        "plex-old",
+        "plex-old-12",  # too short to be a unix time
+        "0123456789a_plex",  # 11 characters, not a short id
+        "0123456789xy_plex",  # not hex
+        "0123456789ab-plex",  # no underscore
+        "mcharbor-helper",
     ],
 )
-def test_transient_recreate_names(name, cid):
-    assert is_transient_name(name, cid)
+def test_regular_names_are_not_transient(name):
+    assert not is_transient_name(name)
+
+
+# ---- host ------------------------------------------------------------------
+
+
+def test_host_info_from_api():
+    info = HostInfo.from_api(
+        {
+            "ncpu": 8,
+            "memTotal": 1000,
+            "memUsed": 400,
+            "memPercent": 40.0,
+            "cpuPercent": 12.5,
+            "load1": 0.5,
+            "load5": 1,
+            "load15": 1.5,
+            "serverVersion": "27.3.1",
+            "os": "Debian",
+            "architecture": "x86_64",
+            "kernelVersion": "6.1.0",
+            "hostname": "nas",
+            "uptime": 3600,
+        }
+    )
+    assert info.cpus == 8 and info.mem_total == 1000 and info.mem_used == 400
+    assert info.cpu_percent == 12.5 and info.load5 == 1.0
+    assert info.docker_version == "27.3.1" and info.uptime == 3600
+
+
+def test_host_info_bad_values_become_none():
+    info = HostInfo.from_api(
+        {"cpuPercent": "high", "load1": float("nan"), "ncpu": True, "hostname": "", "uptime": 1.5}
+    )
+    assert info.cpu_percent is None
+    assert info.load1 is None
+    assert info.cpus is None
+    assert info.hostname is None
+    assert info.uptime is None
 
 
 @pytest.mark.parametrize(
-    ("name", "cid"),
-    [
-        ("plex", FULL_ID),
-        ("old-backup", ""),
-        ("plex-old", ""),
-        ("plex-old-12", ""),  # too short to be a unix time
-        ("0123456789ab_plex", ""),  # no id to compare with
-        ("fedcba987654_plex", FULL_ID),  # prefix is not this container's id
-    ],
+    ("state", "known"), [("ok", True), ("stale", True), ("unknown", False), ("unsupported", False)]
 )
-def test_regular_names_are_not_transient(name, cid):
-    assert not is_transient_name(name, cid)
+def test_host_disk_known_only_when_read(state, known):
+    disk = HostDisk.from_api(
+        {"state": state, "path": "/", "usedBytes": 10, "totalBytes": 20, "percent": 50.0}
+    )
+    assert disk.known is known
+    assert (disk.path, disk.used, disk.total, disk.percent) == ("/", 10, 20, 50.0)
+
+
+def test_host_disk_without_percent_is_not_known():
+    assert not HostDisk.from_api({"state": "ok"}).known
+
+
+def test_stack_update_keeps_service_results():
+    info = UpdateInfo.from_api(
+        {
+            "stackName": "media",
+            "updateAvailable": True,
+            "services": [
+                {
+                    "serviceName": "web",
+                    "containerId": "abc",
+                    "image": "nginx:1.27",
+                    "currentDigest": "sha256:aa",
+                    "remoteDigest": "sha256:bb",
+                    "updateAvailable": True,
+                },
+                "junk",
+            ],
+        }
+    )
+    assert info.services == (
+        ServiceUpdate(
+            name="web",
+            container_id="abc",
+            image="nginx:1.27",
+            current="sha256:aa",
+            remote="sha256:bb",
+            update_available=True,
+        ),
+    )
+

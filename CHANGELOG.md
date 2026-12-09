@@ -2,6 +2,19 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.6] - 2026-12-09
+
+### Fixed
+
+- Update entities show the image's version instead of "current" and "update available" (stacks) or a bare digest (containers). The installed version is the image's version label when it has one, otherwise its tag and short digest; the latest version is the tag and the new image's short digest, because McHarbor does not know the new image's version number. Stacks with several services name the service that has an update and list every updated service in the release notes.
+- Updating a stack or container no longer adds an extra device. Docker Compose v2 gives the new container a temporary name made of the replaced container's id and the name (`<short id>_<project>-<service>-1`), and McHarbor runs helper containers (`mcharbor-compose-helper-…`, `mcharbor-agent-recreate-helper-…`) during an update. These names are now ignored, and devices earlier versions added for them are removed at startup.
+
+### Added
+
+- Environment sensors for container counts: Containers stopped, Containers, Stacks, and Containers paused (disabled by default).
+- Environment host sensors, with `host.view` on the key: Host CPU, Host memory, Host load, Host disk, Host memory used, Host disk used, Docker version, Operating system and Last boot. Polled every 60 seconds.
+- Environment buttons Start all containers, Stop all containers and Restart all containers, with `containers.manage`. Disabled by default. They skip protected containers, and stop and restart skip the Home Assistant container.
+
 ## [2026.12.5] - 2026-12-08
 
 ### Added

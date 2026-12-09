@@ -36,6 +36,7 @@ FALLBACK_POLL_INTERVAL = timedelta(seconds=30)
 # Retry cadence for the registry update checks after a failed check (not for actions).
 UPDATE_RETRY_INTERVAL = timedelta(minutes=10)
 ALERT_POLL_INTERVAL = timedelta(seconds=60)
+HOST_POLL_INTERVAL = timedelta(seconds=60)
 APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
 
 STACKS_REFETCH_DEBOUNCE = 2.0
@@ -52,6 +53,9 @@ SSE_CONNECT_TIMEOUT = 30.0
 
 EVENT_ALERT = "mcharbor_alert"
 EVENT_APPROVAL = "mcharbor_approval"
+
+# Optional permission that adds the host sensors of an environment.
+PERM_HOST_VIEW = "host.view"
 
 # Permissions the API key must hold for the integration to work.
 REQUIRED_PERMISSIONS = (

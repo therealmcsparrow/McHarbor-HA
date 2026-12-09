@@ -13,6 +13,8 @@ from custom_components.mcharbor.api.models import (
     Container,
     ContainerStats,
     Environment,
+    HostDisk,
+    HostInfo,
     Permissions,
     Stack,
 )
@@ -41,18 +43,39 @@ def env(env_id="1", name="Local", agent_status=None, active=True) -> Environment
 
 
 def container(
-    name, state="running", stack="media", status=None, cid=None
+    name, state="running", stack="media", status=None, cid=None, image="img", protected=False
 ) -> Container:
     return Container(
         id=cid or f"id-{name}",
         name=name,
-        image="img",
+        image=image,
         state=state,
         status=status or ("Up 2 hours" if state == "running" else "Exited (0)"),
         labels={PROJECT: stack} if stack else {},
         stack_name=stack,
-        protected=False,
+        protected=protected,
     )
+
+
+HOST_INFO = HostInfo(
+    cpu_percent=12.34,
+    mem_percent=45.6,
+    mem_used=4 * 1024**3,
+    mem_total=16 * 1024**3,
+    cpus=8,
+    load1=0.5,
+    load5=0.75,
+    load15=1.0,
+    docker_version="27.3.1",
+    os="Debian GNU/Linux 12 (bookworm)",
+    architecture="x86_64",
+    kernel_version="6.1.0-28-amd64",
+    hostname="nas",
+    uptime=3600,
+)
+HOST_DISK = HostDisk(
+    state="ok", path="/", used=200 * 1024**3, total=500 * 1024**3, percent=40.0
+)
 
 
 def stack(name="media", status="running") -> Stack:
@@ -77,6 +100,8 @@ def make_client(envs=None, containers=None, stacks=None) -> AsyncMock:
     )
     client.get_stacks.return_value = stacks if stacks is not None else [stack()]
     client.get_my_approvals.return_value = []
+    client.get_host_info.return_value = HOST_INFO
+    client.get_host_disk.return_value = HOST_DISK
     client.get_container_stats.return_value = {
         "id-plex": ContainerStats(id="id-plex", cpu_percent=12.5, mem_percent=33.0),
     }

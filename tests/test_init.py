@@ -62,7 +62,13 @@ async def test_setup_removes_devices_left_by_recreates(hass):
     entry = make_entry()
     entry.add_to_hass(hass)
     registry = dr.async_get(hass)
-    for name in ("plex-old-1765195200", "mcharbor-recreate-0123456789ab-d4mq2", "gone"):
+    names = (
+        "plex-old-1765195200",
+        "mcharbor-recreate-0123456789ab-d4mq2",
+        "0123456789ab_media-plex-1",
+        "gone",
+    )
+    for name in names:
         registry.async_get_or_create(
             config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_1_container_{name}")}
         )
@@ -70,6 +76,7 @@ async def test_setup_removes_devices_left_by_recreates(hass):
 
     assert _device(hass, entry, f"{IID}_1_container_plex-old-1765195200") is None
     assert _device(hass, entry, f"{IID}_1_container_mcharbor-recreate-0123456789ab-d4mq2") is None
+    assert _device(hass, entry, f"{IID}_1_container_0123456789ab_media-plex-1") is None
     # A regular name that is gone stays until the user deletes it.
     assert _device(hass, entry, f"{IID}_1_container_gone") is not None
     assert _device(hass, entry, f"{IID}_1_container_plex") is not None

@@ -36,6 +36,7 @@ from custom_components.mcharbor.const import (
 from custom_components.mcharbor.coordinator import (
     EnvironmentCoordinator,
     EnvironmentData,
+    HostCoordinator,
 )
 
 PROJECT = "com.docker.compose.project"
@@ -121,7 +122,10 @@ async def test_refresh_skips_names_that_only_exist_during_recreate(hass):
             _container("c1", "web"),
             _container(old_id, "web-old-1765195200"),
             _container("c3", "mcharbor-recreate-0123456789ab-d4mq2"),
-            _container(old_id, "0123456789ab_db"),  # Docker Compose
+            _container(old_id, "0123456789ab_db"),  # Docker Compose v1
+            # Docker Compose v2: the replacement carries the replaced container's id
+            _container("c5", "0123456789ab_media-web-1"),
+            _container("c6", "mcharbor-compose-helper-d4mq2abc"),
         ]
     )
     data = await _coord(hass, client)._async_update_data()
@@ -539,3 +543,49 @@ async def test_follow_up_refresh_is_single_not_a_loop(hass, freezer):
     await _tick(hass, freezer, STACKS_REFETCH_DEBOUNCE + 0.5)
     assert client.get_environments.await_count == base + 1
     await coord.async_shutdown()
+
+
+# ---- host coordinator --------------------------------------------------------
+
+
+def _host(hass, client) -> HostCoordinator:
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    return HostCoordinator(hass, entry, client, "1")
+
+
+async def test_host_refresh_reads_info_and_disk(hass):
+    from tests._setup import HOST_DISK, HOST_INFO, make_client
+
+    client = make_client()
+    data = await _host(hass, client)._async_update_data()
+    assert data.info == HOST_INFO and data.disk == HOST_DISK
+    client.get_host_info.assert_awaited_once_with("1")
+    client.get_host_disk.assert_awaited_once_with("1")
+
+
+async def test_host_disk_failure_leaves_disk_none(hass):
+    from tests._setup import HOST_INFO, make_client
+
+    client = make_client()
+    client.get_host_disk.side_effect = McHarborApiError("not found", 404)
+    data = await _host(hass, client)._async_update_data()
+    assert data.info == HOST_INFO and data.disk is None
+
+
+async def test_host_info_failure_fails_the_refresh(hass):
+    from tests._setup import make_client
+
+    client = make_client()
+    client.get_host_info.side_effect = McHarborConnectionError("down")
+    with pytest.raises(UpdateFailed):
+        await _host(hass, client)._async_update_data()
+
+
+async def test_host_auth_failure_starts_reauth(hass):
+    from tests._setup import make_client
+
+    client = make_client()
+    client.get_host_info.side_effect = McHarborAuthError("no")
+    with pytest.raises(ConfigEntryAuthFailed):
+        await _host(hass, client)._async_update_data()

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.mcharbor.api.errors import (
     McHarborApiError,
@@ -14,7 +15,9 @@ from custom_components.mcharbor.api.errors import (
     McHarborPermissionError,
 )
 from custom_components.mcharbor.api.models import ApprovalHold
-from tests._setup import container, make_client, make_entry, pre_enable, result, setup
+from custom_components.mcharbor.button import is_home_assistant
+from custom_components.mcharbor.const import DOMAIN
+from tests._setup import IID, container, make_client, make_entry, pre_enable, result, setup
 from tests.test_switch import MANAGE
 
 HOLD = ApprovalHold(
@@ -92,3 +95,112 @@ async def test_container_button_gone_raises_without_api_call(hass):
         await entity.async_press()
     assert exc.value.translation_key == "action_failed"
     client.container_action.assert_not_awaited()
+
+
+# ---- environment: start, stop, restart all ------------------------------------
+
+
+async def _setup_env(hass, containers, *actions):
+    client = make_client(containers=containers)
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    for action in actions:
+        pre_enable(
+            hass, entry, "button", f"1_{action}_all_containers", f"local_{action}_all_containers"
+        )
+    await setup(hass, entry, client, validation=result(perms=MANAGE))
+    return entry, client
+
+
+def _acted(client):
+    return sorted((c.args[1], c.args[2]) for c in client.container_action.await_args_list)
+
+
+async def test_environment_buttons_disabled_by_default(hass):
+    await _setup(hass)
+    registry = er.async_get(hass)
+    for action in ("start", "stop", "restart"):
+        entity_id = registry.async_get_entity_id(
+            "button", DOMAIN, f"{IID}_1_{action}_all_containers"
+        )
+        assert registry.async_get(entity_id).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+
+
+async def test_no_environment_buttons_without_containers_manage(hass):
+    await setup(hass, make_entry(), make_client())
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("button", DOMAIN, f"{IID}_1_stop_all_containers") is None
+
+
+ALL = [
+    container("web"),
+    container("db", state="exited"),
+    container("new", state="created", stack=None),
+    container("held", state="paused"),
+    container("guard", protected=True),
+    container("homeassistant", image="ghcr.io/home-assistant/home-assistant:stable", stack=None),
+]
+
+
+async def test_start_all_starts_stopped_containers(hass):
+    _, client = await _setup_env(hass, ALL, "start")
+    await _press(hass, "button.local_start_all_containers")
+    assert _acted(client) == [("id-db", "start"), ("id-new", "start")]
+
+
+async def test_stop_all_skips_protected_and_home_assistant(hass):
+    _, client = await _setup_env(hass, ALL, "stop")
+    await _press(hass, "button.local_stop_all_containers")
+    assert _acted(client) == [("id-held", "stop"), ("id-web", "stop")]
+
+
+async def test_restart_all_restarts_running_containers(hass):
+    _, client = await _setup_env(hass, ALL, "restart")
+    await _press(hass, "button.local_restart_all_containers")
+    assert _acted(client) == [("id-web", "restart")]
+
+
+async def test_bulk_failure_continues_and_names_failed(hass):
+    containers = [container("a"), container("b"), container("c")]
+    _, client = await _setup_env(hass, containers, "restart")
+
+    async def action(env_id, cid, act):
+        if cid == "id-b":
+            raise McHarborApiError("boom", 500)
+
+    client.container_action.side_effect = action
+    with pytest.raises(HomeAssistantError) as exc:
+        await _press(hass, "button.local_restart_all_containers")
+    assert exc.value.translation_key == "bulk_action_failed"
+    assert exc.value.translation_placeholders == {"failed": "1", "total": "3", "containers": "b"}
+    assert client.container_action.await_count == 3
+
+
+async def test_bulk_permission_error_raised_as_is(hass):
+    _, client = await _setup_env(hass, [container("a"), container("b")], "stop")
+    client.container_action.side_effect = McHarborPermissionError(
+        "x", permission="containers.manage"
+    )
+    with pytest.raises(HomeAssistantError) as exc:
+        await _press(hass, "button.local_stop_all_containers")
+    assert exc.value.translation_key == "permission_denied"
+
+
+async def test_bulk_nothing_to_do(hass):
+    _, client = await _setup_env(hass, [container("a", state="exited")], "stop")
+    await _press(hass, "button.local_stop_all_containers")
+    client.container_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("image", "is_ha"),
+    [
+        ("ghcr.io/home-assistant/home-assistant:stable", True),
+        ("homeassistant/home-assistant@sha256:abc", True),
+        ("lscr.io/linuxserver/homeassistant:latest", True),
+        ("nginx:latest", False),
+        ("registry:5000/home-assistant-backup:1", False),
+    ],
+)
+def test_is_home_assistant(image, is_ha):
+    assert is_home_assistant(container("x", image=image)) is is_ha
