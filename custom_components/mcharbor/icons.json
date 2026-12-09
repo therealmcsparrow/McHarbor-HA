@@ -4,10 +4,28 @@
       "connected": { "default": "mdi:lan-connect", "state": { "off": "mdi:lan-disconnect" } }
     },
     "button": {
-      "restart": { "default": "mdi:restart" }
+      "restart": { "default": "mdi:restart" },
+      "start_all_containers": { "default": "mdi:play-box-multiple-outline" },
+      "stop_all_containers": { "default": "mdi:stop-circle-outline" },
+      "restart_all_containers": { "default": "mdi:restart" }
     },
     "sensor": {
       "containers_running": { "default": "mdi:docker" },
+      "containers_stopped": { "default": "mdi:docker" },
+      "containers_paused": { "default": "mdi:pause-box-outline" },
+      "containers_total": { "default": "mdi:docker" },
+      "stacks_total": { "default": "mdi:layers-triple" },
+      "host_cpu": { "default": "mdi:cpu-64-bit" },
+      "host_memory": { "default": "mdi:memory" },
+      "host_memory_used": { "default": "mdi:memory" },
+      "host_load_1": { "default": "mdi:gauge" },
+      "host_load_5": { "default": "mdi:gauge" },
+      "host_load_15": { "default": "mdi:gauge" },
+      "host_disk": { "default": "mdi:harddisk" },
+      "host_disk_used": { "default": "mdi:harddisk" },
+      "docker_version": { "default": "mdi:docker" },
+      "operating_system": { "default": "mdi:server" },
+      "last_boot": { "default": "mdi:clock-start" },
       "status": { "default": "mdi:layers-triple" },
       "state": { "default": "mdi:cube-outline" },
       "cpu": { "default": "mdi:cpu-64-bit" },

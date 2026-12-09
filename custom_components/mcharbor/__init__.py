@@ -46,9 +46,10 @@ from .const import (
     DOMAIN,
     MAX_REMOVE_GONE_DAYS,
     MIN_UPDATE_INTERVAL_HOURS,
+    PERM_HOST_VIEW,
     USER_AGENT,
 )
-from .coordinator import EnvironmentCoordinator, UpdateCoordinator
+from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
 from .live import EventListener
 from .policy import Verdict
@@ -82,6 +83,8 @@ class McHarborData:
     environment_info: dict[str, Environment] = field(default_factory=dict)
     listeners: list[EventListener] = field(default_factory=list)
     updates: dict[str, UpdateCoordinator] = field(default_factory=dict)
+    # Only for environments where the key may read the host (host.view).
+    hosts: dict[str, HostCoordinator] = field(default_factory=dict)
     alerts: AlertsCoordinator | None = None
     tier: str | None = None
     verdict: Verdict = Verdict.OK
@@ -209,6 +212,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             env_id: UpdateCoordinator(hass, entry, client, coordinator, interval_hours)
             for env_id, coordinator in coordinators.items()
         },
+        hosts={
+            env_id: HostCoordinator(hass, entry, client, env_id)
+            for env_id in coordinators
+            if result.permissions.has(PERM_HOST_VIEW, env_id)
+        },
     )
     if result.permissions.has("alerts.view"):
         data.alerts = AlertsCoordinator(
@@ -258,6 +266,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             listener.start()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        for env_id, host in data.hosts.items():
+            # First reading in the background; polling continues while a sensor listens.
+            entry.async_create_background_task(
+                hass, host.async_refresh(), f"{DOMAIN}_{env_id}_host_first_refresh"
+            )
         # In the background: a slow McHarbor must not hold up setup.
         entry.async_create_background_task(
             hass, data.approvals.resume(), f"{DOMAIN}_resume_approvals"
@@ -287,7 +300,7 @@ async def _async_cleanup(data: McHarborData) -> None:
         await data.approvals.stop()
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("Stopping approval tracking failed (%s)", type(err).__name__)
-    coordinators = [*data.updates.values(), *data.environments.values()]
+    coordinators = [*data.updates.values(), *data.hosts.values(), *data.environments.values()]
     if data.alerts is not None:
         coordinators.append(data.alerts)
     for coordinator in coordinators:

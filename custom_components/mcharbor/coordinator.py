@@ -23,12 +23,21 @@ from .api.errors import (
     McHarborError,
     McHarborPermissionError,
 )
-from .api.models import Container, ContainerStats, Environment, Stack, UpdateInfo
+from .api.models import (
+    Container,
+    ContainerStats,
+    Environment,
+    HostDisk,
+    HostInfo,
+    Stack,
+    UpdateInfo,
+)
 from .api.sse import SseEvent
 from .api.status import COMPOSE_PROJECT_LABEL, derive_stack_status
 from .const import (
     DOMAIN,
     FALLBACK_POLL_INTERVAL,
+    HOST_POLL_INTERVAL,
     RESYNC_INTERVAL,
     STACKS_REFETCH_DEBOUNCE,
     UPDATE_CHECK_DEBOUNCE,
@@ -397,3 +406,50 @@ class UpdateCoordinator(DataUpdateCoordinator[UpdateData]):
             stacks={n: i for n, i in stacks.items() if n in self._stacks},
             containers={ids[cid]: info for cid, info in by_id.items() if cid in ids},
         )
+
+
+@dataclass
+class HostData:
+    """The Docker host of one environment; `disk` is None when it cannot be read."""
+
+    info: HostInfo
+    disk: HostDisk | None
+
+
+class HostCoordinator(DataUpdateCoordinator[HostData]):
+    """Host CPU, memory, load, disk and system facts of one environment.
+
+    Polled only while one of its sensors is enabled. The disk reading is optional:
+    servers that do not offer it, or cannot read the host filesystem, leave it None.
+    """
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, client: McHarborClient, env_id: str
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN}_{env_id}_host",
+            update_interval=HOST_POLL_INTERVAL,
+        )
+        self.client = client
+        self.env_id = env_id
+
+    async def _async_update_data(self) -> HostData:
+        try:
+            info = await self.client.get_host_info(self.env_id)
+        except McHarborAuthError as err:
+            raise ConfigEntryAuthFailed("API key rejected") from err
+        except McHarborError as err:
+            raise UpdateFailed(f"host info failed: {type(err).__name__}") from None
+        try:
+            disk: HostDisk | None = await self.client.get_host_disk(self.env_id)
+        except McHarborAuthError as err:
+            raise ConfigEntryAuthFailed("API key rejected") from err
+        except McHarborError as err:
+            _LOGGER.debug(
+                "Host disk of environment %s unavailable: %s", self.env_id, type(err).__name__
+            )
+            disk = None
+        return HostData(info=info, disk=disk)

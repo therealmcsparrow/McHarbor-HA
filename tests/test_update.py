@@ -21,12 +21,13 @@ from custom_components.mcharbor.api.errors import (
     McHarborConnectionError,
     McHarborPermissionError,
 )
-from custom_components.mcharbor.api.models import ApprovalHold, UpdateInfo
+from custom_components.mcharbor.api.models import ApprovalHold, ServiceUpdate, UpdateInfo
 from custom_components.mcharbor.const import (
     CONF_UPDATE_INTERVAL_HOURS,
     UPDATE_CHECK_DEBOUNCE,
     UPDATE_RETRY_INTERVAL,
 )
+from custom_components.mcharbor.update import VERSION_LABEL, image_tag, image_versions
 from tests._setup import container, make_client, make_entry, pre_enable, result, setup, stack
 from tests.test_switch import MANAGE
 
@@ -87,8 +88,9 @@ async def test_update_check_only_for_registered(hass):
     assert state.attributes["latest_version"] == "update available"
     plex = hass.states.get("update.plex_update")
     assert plex.state == "on"
-    assert plex.attributes["installed_version"] == "a" * 12
-    assert plex.attributes["latest_version"] == "b" * 12
+    # The test image is `img`, so the tag is `latest`.
+    assert plex.attributes["installed_version"] == f"latest ({'a' * 12})"
+    assert plex.attributes["latest_version"] == f"latest ({'b' * 12})"
 
 
 async def test_no_check_when_nothing_enabled(hass):
@@ -381,7 +383,7 @@ async def test_install_reports_up_to_date_when_it_ends(hass):
     client.check_container_updates.assert_awaited_with("1", ["recreated"])
     state = hass.states.get("update.plex_update")
     assert state.state == "off"
-    assert state.attributes["installed_version"] == "b" * 12
+    assert state.attributes["installed_version"] == f"latest ({'b' * 12})"
 
 
 async def test_approved_update_is_checked_after_it_runs(hass, freezer):
@@ -398,3 +400,137 @@ async def test_approved_update_is_checked_after_it_runs(hass, freezer):
     await _tick(hass, freezer, timedelta(seconds=UPDATE_CHECK_DEBOUNCE + 1))
     client.check_container_updates.assert_awaited_with("1", ["recreated"])
     assert hass.states.get("update.plex_update").state == "off"
+
+
+# ---- version text ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("image", "tag"),
+    [
+        ("nginx", "latest"),
+        ("nginx:1.27", "1.27"),
+        ("ghcr.io/home-assistant/home-assistant:stable", "stable"),
+        ("registry:5000/team/app", "latest"),
+        ("registry:5000/team/app:2.1", "2.1"),
+        ("nginx:1.27@sha256:abc", "1.27"),
+        ("nginx@sha256:abc", None),
+        ("sha256:abc", None),
+        ("", None),
+    ],
+)
+def test_image_tag(image, tag):
+    assert image_tag(image) == tag
+
+
+def _labelled(name="plex", version="1.41.2", image="plexinc/pms-docker:latest", **kw):
+    c = container(name, image=image, **kw)
+    labels = {**c.labels, VERSION_LABEL: version, "com.docker.compose.service": name}
+    return replace(c, labels=labels)
+
+
+def test_versions_use_the_version_label():
+    plex = _labelled()
+    assert image_versions(plex, None, SHA_A, SHA_A, False) == ("1.41.2", "1.41.2")
+    assert image_versions(plex, None, SHA_A, SHA_B, True) == ("1.41.2", f"latest ({'b' * 12})")
+
+
+def test_versions_without_label_name_the_tag():
+    web = container("web", image="nginx:1.27")
+    assert image_versions(web, None, SHA_A, SHA_B, True) == (
+        f"1.27 ({'a' * 12})",
+        f"1.27 ({'b' * 12})",
+    )
+
+
+def test_versions_without_remote_show_no_update():
+    assert image_versions(_labelled(), None, SHA_A, None, True) == ("1.41.2", "1.41.2")
+
+
+async def test_container_update_shows_version_label(hass):
+    client = _client(containers=[_labelled(version="1.41.2")])
+    entry, _ = await _setup(hass, client=client, enable_plex=True)
+    await _check(hass, entry)
+    plex = hass.states.get("update.plex_update")
+    assert plex.state == "on"
+    assert plex.attributes["installed_version"] == "1.41.2"
+    assert plex.attributes["latest_version"] == f"latest ({'b' * 12})"
+
+
+def _svc(name, cid, current, remote, image="img"):
+    return ServiceUpdate(
+        name=name,
+        container_id=cid,
+        image=image,
+        current=current,
+        remote=remote,
+        update_available=current != remote,
+    )
+
+
+async def test_single_service_stack_shows_its_versions(hass):
+    client = _client(containers=[_labelled()])
+    client.check_stack_updates.return_value = {
+        "media": UpdateInfo(True, None, None, services=(_svc("plex", "id-plex", SHA_A, SHA_B),))
+    }
+    entry, _ = await _setup(hass, client=client)
+    await _check(hass, entry)
+    state = hass.states.get("update.media_update")
+    assert state.state == "on"
+    assert state.attributes["installed_version"] == "1.41.2"
+    assert state.attributes["latest_version"] == f"latest ({'b' * 12})"
+    assert state.attributes["release_summary"] == f"plex: 1.41.2 → latest ({'b' * 12})"
+
+
+async def test_multi_service_stack_names_the_updated_service(hass):
+    client = _client(
+        containers=[
+            _labelled("app", version="2.0.1", image="app:2"),
+            _labelled("db", version="16.4", image="postgres:16"),
+            _labelled("cache", version="7.4", image="redis:7"),
+        ]
+    )
+    client.check_stack_updates.return_value = {
+        "media": UpdateInfo(
+            True,
+            None,
+            None,
+            services=(
+                _svc("app", "id-app", SHA_A, SHA_A),
+                # Matched by id prefix: McHarbor may send the short id.
+                _svc("db", "id-d", SHA_A, SHA_B),
+                _svc("cache", None, SHA_A, SHA_B),
+            ),
+        )
+    }
+    entry, _ = await _setup(hass, client=client)
+    await _check(hass, entry)
+    state = hass.states.get("update.media_update")
+    assert state.state == "on"
+    assert state.attributes["installed_version"] == "db: 16.4"
+    assert state.attributes["latest_version"] == f"db: 16 ({'b' * 12}) (+1 more)"
+    summary = state.attributes["release_summary"]
+    assert summary.splitlines()[0] == f"db: 16.4 → 16 ({'b' * 12})"
+    # `cache` has no id: found by its compose project and service labels.
+    assert summary.splitlines()[1] == f"cache: 7.4 → 7 ({'b' * 12})"
+
+
+async def test_multi_service_stack_up_to_date(hass):
+    client = _client(
+        containers=[_labelled("app", version="2.0.1"), _labelled("db", version="16.4")]
+    )
+    client.check_stack_updates.return_value = {
+        "media": UpdateInfo(
+            False,
+            None,
+            None,
+            services=(_svc("app", "id-app", SHA_A, SHA_A), _svc("db", "id-db", SHA_B, SHA_B)),
+        )
+    }
+    entry, _ = await _setup(hass, client=client)
+    await _check(hass, entry)
+    state = hass.states.get("update.media_update")
+    assert state.state == "off"
+    assert state.attributes["installed_version"] == "app: 2.0.1"
+    assert state.attributes["latest_version"] == "app: 2.0.1"
+    assert state.attributes["release_summary"] is None

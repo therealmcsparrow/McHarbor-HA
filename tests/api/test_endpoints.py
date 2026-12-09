@@ -392,3 +392,23 @@ async def test_api_key_not_in_repr_or_errors(client, mch_state):
     with pytest.raises(McHarborApiError) as exc:
         await client.get_about()  # 404: nothing registered
     assert API_KEY not in str(exc.value) and API_KEY not in repr(exc.value)
+
+
+async def test_get_host_info(client, mch_state):
+    mch_state.reply(
+        "GET", "/api/metrics/host", payload=ok({"cpuPercent": 5.5, "serverVersion": "27.3.1"})
+    )
+    info = await client.get_host_info("e 1")
+    assert info.cpu_percent == 5.5 and info.docker_version == "27.3.1"
+    assert last(mch_state).query == {"env": "e 1"}
+
+
+async def test_get_host_disk(client, mch_state):
+    mch_state.reply(
+        "GET",
+        "/api/metrics/host/fs",
+        payload=ok({"state": "ok", "path": "/", "usedBytes": 1, "totalBytes": 2, "percent": 50}),
+    )
+    disk = await client.get_host_disk("e1")
+    assert disk.known and disk.percent == 50.0
+    assert last(mch_state).query == {"env": "e1"}

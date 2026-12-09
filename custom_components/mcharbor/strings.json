@@ -61,10 +61,45 @@
       "connected": { "name": "Connected" }
     },
     "button": {
-      "restart": { "name": "Restart" }
+      "restart": { "name": "Restart" },
+      "start_all_containers": { "name": "Start all containers" },
+      "stop_all_containers": { "name": "Stop all containers" },
+      "restart_all_containers": { "name": "Restart all containers" }
     },
     "sensor": {
       "containers_running": { "name": "Containers running" },
+      "containers_stopped": { "name": "Containers stopped" },
+      "containers_paused": { "name": "Containers paused" },
+      "containers_total": { "name": "Containers" },
+      "stacks_total": { "name": "Stacks" },
+      "host_cpu": { "name": "Host CPU" },
+      "host_memory": { "name": "Host memory" },
+      "host_memory_used": {
+        "name": "Host memory used",
+        "state_attributes": { "total": { "name": "Total" } }
+      },
+      "host_load_1": { "name": "Host load (1 min)" },
+      "host_load_5": { "name": "Host load (5 min)" },
+      "host_load_15": { "name": "Host load (15 min)" },
+      "host_disk": {
+        "name": "Host disk",
+        "state_attributes": { "path": { "name": "Path" } }
+      },
+      "host_disk_used": {
+        "name": "Host disk used",
+        "state_attributes": { "total": { "name": "Total" } }
+      },
+      "docker_version": { "name": "Docker version" },
+      "operating_system": {
+        "name": "Operating system",
+        "state_attributes": {
+          "kernel": { "name": "Kernel" },
+          "architecture": { "name": "Architecture" },
+          "hostname": { "name": "Hostname" },
+          "cpus": { "name": "CPUs" }
+        }
+      },
+      "last_boot": { "name": "Last boot" },
       "firing_alerts": { "name": "Firing alerts" },
       "status": {
         "name": "Status",
@@ -107,6 +142,9 @@
     },
     "action_failed": {
       "message": "McHarbor could not run the action. Check the Home Assistant log."
+    },
+    "bulk_action_failed": {
+      "message": "{failed} of {total} containers could not be changed: {containers}. Check the Home Assistant log."
     }
   },
   "issues": {

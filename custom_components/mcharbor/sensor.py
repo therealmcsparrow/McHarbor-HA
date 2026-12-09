@@ -3,23 +3,27 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import McHarborConfigEntry
 from .alerts import AlertsCoordinator
 from .api.models import AlertEvent, Container, Stack
-from .coordinator import EnvironmentCoordinator
+from .coordinator import EnvironmentCoordinator, EnvironmentData, HostCoordinator, HostData
 from .entity import McHarborEntity, environment_device, track_new_objects
 
 PARALLEL_UPDATES = 0
@@ -44,13 +48,14 @@ async def async_setup_entry(
 ) -> None:
     data = entry.runtime_data
     for env_id, coordinator in data.environments.items():
+        device = environment_device(data, data.environment_info[env_id])
         async_add_entities(
-            [
-                ContainersRunningSensor(
-                    coordinator, environment_device(data, data.environment_info[env_id])
-                )
-            ]
+            EnvironmentCountSensor(coordinator, device, description)
+            for description in COUNT_SENSORS
         )
+        if (host := data.hosts.get(env_id)) is not None:
+            async_add_entities(HostSensor(host, device, desc) for desc in HOST_SENSORS)
+            async_add_entities([HostLastBootSensor(host, device)])
         if data.alerts is not None:
             async_add_entities(
                 [
@@ -96,11 +101,57 @@ def _track_environment(
     )
 
 
-class ContainersRunningSensor(McHarborEntity, SensorEntity):
-    _attr_state_class = SensorStateClass.MEASUREMENT
+STOPPED_STATES = frozenset({"created", "exited", "dead"})
 
-    def __init__(self, coordinator: EnvironmentCoordinator, device: DeviceInfo) -> None:
-        super().__init__(coordinator, device, "containers_running")
+
+@dataclass(frozen=True, kw_only=True)
+class CountSensorDescription(SensorEntityDescription):
+    count: Callable[[EnvironmentData], int]
+
+
+COUNT_SENSORS: tuple[CountSensorDescription, ...] = (
+    CountSensorDescription(
+        key="containers_running",
+        state_class=SensorStateClass.MEASUREMENT,
+        count=lambda d: sum(1 for c in d.containers.values() if c.state == "running"),
+    ),
+    CountSensorDescription(
+        key="containers_stopped",
+        state_class=SensorStateClass.MEASUREMENT,
+        count=lambda d: sum(1 for c in d.containers.values() if c.state in STOPPED_STATES),
+    ),
+    CountSensorDescription(
+        key="containers_paused",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_registry_enabled_default=False,
+        count=lambda d: sum(1 for c in d.containers.values() if c.state == "paused"),
+    ),
+    CountSensorDescription(
+        key="containers_total",
+        state_class=SensorStateClass.MEASUREMENT,
+        count=lambda d: len(d.containers),
+    ),
+    CountSensorDescription(
+        key="stacks_total",
+        state_class=SensorStateClass.MEASUREMENT,
+        count=lambda d: len(d.stacks),
+    ),
+)
+
+
+class EnvironmentCountSensor(McHarborEntity, SensorEntity):
+    """A count over the containers or stacks of one environment."""
+
+    entity_description: CountSensorDescription
+
+    def __init__(
+        self,
+        coordinator: EnvironmentCoordinator,
+        device: DeviceInfo,
+        description: CountSensorDescription,
+    ) -> None:
+        super().__init__(coordinator, device, description.key)
+        self.entity_description = description
 
     @property
     def available(self) -> bool:
@@ -109,9 +160,176 @@ class ContainersRunningSensor(McHarborEntity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         data = self.coordinator.data
-        if data is None:
+        return None if data is None else self.entity_description.count(data)
+
+
+@dataclass(frozen=True, kw_only=True)
+class HostSensorDescription(SensorEntityDescription):
+    value: Callable[[HostData], float | int | str | None]
+    attributes: Callable[[HostData], dict[str, Any]] | None = None
+
+
+def _disk_value(d: HostData, pick: Callable[..., float | int | None]) -> float | int | None:
+    return pick(d.disk) if d.disk is not None and d.disk.known else None
+
+
+HOST_SENSORS: tuple[HostSensorDescription, ...] = (
+    HostSensorDescription(
+        key="host_cpu",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value=lambda d: d.info.cpu_percent,
+    ),
+    HostSensorDescription(
+        key="host_memory",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value=lambda d: d.info.mem_percent,
+    ),
+    HostSensorDescription(
+        key="host_memory_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value=lambda d: d.info.mem_used,
+        attributes=lambda d: {"total": d.info.mem_total},
+    ),
+    HostSensorDescription(
+        key="host_load_1",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        value=lambda d: d.info.load1,
+    ),
+    HostSensorDescription(
+        key="host_load_5",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value=lambda d: d.info.load5,
+    ),
+    HostSensorDescription(
+        key="host_load_15",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value=lambda d: d.info.load15,
+    ),
+    HostSensorDescription(
+        key="host_disk",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value=lambda d: _disk_value(d, lambda disk: disk.percent),
+        attributes=lambda d: {"path": d.disk.path if d.disk is not None else None},
+    ),
+    HostSensorDescription(
+        key="host_disk_used",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.BYTES,
+        suggested_unit_of_measurement=UnitOfInformation.GIBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        entity_registry_enabled_default=False,
+        value=lambda d: _disk_value(d, lambda disk: disk.used),
+        attributes=lambda d: {"total": d.disk.total if d.disk is not None else None},
+    ),
+    HostSensorDescription(
+        key="docker_version",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda d: d.info.docker_version,
+    ),
+    HostSensorDescription(
+        key="operating_system",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value=lambda d: d.info.os,
+        attributes=lambda d: {
+            "kernel": d.info.kernel_version,
+            "architecture": d.info.architecture,
+            "hostname": d.info.hostname,
+            "cpus": d.info.cpus,
+        },
+    ),
+)
+
+
+class _HostEntity(CoordinatorEntity[HostCoordinator], SensorEntity):
+    """A sensor of an environment's Docker host, on the environment device."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: HostCoordinator, device: DeviceInfo, key: str) -> None:
+        super().__init__(coordinator)
+        identifier = next(iter(device["identifiers"]))[1]
+        self._attr_device_info = device
+        self._attr_unique_id = f"{identifier}_{key}"
+        self._attr_translation_key = key
+
+
+class HostSensor(_HostEntity):
+    entity_description: HostSensorDescription
+
+    def __init__(
+        self, coordinator: HostCoordinator, device: DeviceInfo, description: HostSensorDescription
+    ) -> None:
+        super().__init__(coordinator, device, description.key)
+        self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return (
+            super().available
+            and data is not None
+            and self.entity_description.value(data) is not None
+        )
+
+    @property
+    def native_value(self) -> float | int | str | None:
+        data = self.coordinator.data
+        return None if data is None else self.entity_description.value(data)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        data = self.coordinator.data
+        if data is None or self.entity_description.attributes is None:
             return None
-        return sum(1 for c in data.containers.values() if c.state == "running")
+        return self.entity_description.attributes(data)
+
+
+# Uptime is read a few seconds apart each poll; a boot time that moves less than this
+# is the same boot, so the state does not change on every poll.
+_BOOT_JITTER = timedelta(minutes=1)
+
+
+class HostLastBootSensor(_HostEntity):
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: HostCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator, device, "last_boot")
+        self._boot: datetime | None = None
+
+    def _current_boot(self) -> datetime | None:
+        data = self.coordinator.data
+        if data is None or data.info.uptime is None:
+            return None
+        boot = (dt_util.utcnow() - timedelta(seconds=data.info.uptime)).replace(microsecond=0)
+        if self._boot is None or abs(boot - self._boot) > _BOOT_JITTER:
+            self._boot = boot
+        return self._boot
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._current_boot() is not None
+
+    @property
+    def native_value(self) -> datetime | None:
+        return self._current_boot()
 
 
 class FiringAlertsSensor(CoordinatorEntity[AlertsCoordinator], SensorEntity):

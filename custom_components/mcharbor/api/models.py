@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -40,6 +41,18 @@ def _int(value: Any) -> int:
 
 def _opt_str(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def _float(value: Any) -> float | None:
+    """Parse a finite float; anything unusable becomes None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _opt_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 @dataclass(frozen=True)
@@ -140,23 +153,29 @@ class Container:
     @property
     def transient(self) -> bool:
         """True for a name that only exists while a container is being recreated."""
-        return is_transient_name(self.name, self.id)
+        return is_transient_name(self.name)
 
 
 # McHarbor's recreate renames the old container to `<name>-old-<unix time>` and
 # creates the replacement as `mcharbor-recreate-<short id>-<operation>` before giving
-# it the original name. Docker Compose renames the old one to `<short id>_<name>`.
+# it the original name. Docker Compose v2 creates the replacement as
+# `<short id of the container it replaces>_<name>` and renames it once the old one is
+# removed; Compose v1 renamed the old one to `<its own short id>_<name>`. McHarbor's
+# self-update and agent recreate run short-lived helper containers.
 _RECREATE_PREFIX = "mcharbor-recreate-"
+_HELPER_PREFIXES = ("mcharbor-compose-helper-", "mcharbor-agent-recreate-helper-")
 _OLD_SUFFIX_RE = re.compile(r"-old-\d{9,}$")
-_SHORT_ID_LEN = 12
+_SHORT_ID_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_.")
 
 
-def is_transient_name(name: str, container_id: str = "") -> bool:
-    """True for a temporary name a container only has during a recreate."""
-    if name.startswith(_RECREATE_PREFIX) or _OLD_SUFFIX_RE.search(name):
-        return True
-    short = container_id[:_SHORT_ID_LEN]
-    return len(short) == _SHORT_ID_LEN and name.startswith(f"{short}_")
+def is_transient_name(name: str) -> bool:
+    """True for a temporary name a container only has during a recreate or update."""
+    return (
+        name.startswith(_RECREATE_PREFIX)
+        or name.startswith(_HELPER_PREFIXES)
+        or _OLD_SUFFIX_RE.search(name) is not None
+        or _SHORT_ID_PREFIX_RE.match(name) is not None
+    )
 
 
 @dataclass(frozen=True)
@@ -172,6 +191,71 @@ class ContainerStats:
             cpu_percent=float(d.get("cpuPercent") or 0.0),
             mem_percent=float(d.get("memPercent") or 0.0),
         )
+
+
+@dataclass(frozen=True)
+class HostInfo:
+    """The Docker host of one environment (`/metrics/host`)."""
+
+    cpu_percent: float | None
+    mem_percent: float | None
+    mem_used: int | None
+    mem_total: int | None
+    cpus: int | None
+    load1: float | None
+    load5: float | None
+    load15: float | None
+    docker_version: str | None
+    os: str | None
+    architecture: str | None
+    kernel_version: str | None
+    hostname: str | None
+    uptime: int | None  # seconds since the host booted
+
+    @classmethod
+    def from_api(cls, d: dict) -> HostInfo:
+        return cls(
+            cpu_percent=_float(d.get("cpuPercent")),
+            mem_percent=_float(d.get("memPercent")),
+            mem_used=_opt_int(d.get("memUsed")),
+            mem_total=_opt_int(d.get("memTotal")),
+            cpus=_opt_int(d.get("ncpu")),
+            load1=_float(d.get("load1")),
+            load5=_float(d.get("load5")),
+            load15=_float(d.get("load15")),
+            docker_version=_opt_str(d.get("serverVersion")),
+            os=_opt_str(d.get("os")),
+            architecture=_opt_str(d.get("architecture")),
+            kernel_version=_opt_str(d.get("kernelVersion")),
+            hostname=_opt_str(d.get("hostname")),
+            uptime=_opt_int(d.get("uptime")),
+        )
+
+
+@dataclass(frozen=True)
+class HostDisk:
+    """Use of the host filesystem that holds the Docker data root (`/metrics/host/fs`)."""
+
+    state: str  # ok, stale, unknown or unsupported
+    path: str | None
+    used: int | None
+    total: int | None
+    percent: float | None
+
+    @classmethod
+    def from_api(cls, d: dict) -> HostDisk:
+        return cls(
+            state=str(d.get("state") or "unknown"),
+            path=_opt_str(d.get("path")),
+            used=_opt_int(d.get("usedBytes")),
+            total=_opt_int(d.get("totalBytes")),
+            percent=_float(d.get("percent")),
+        )
+
+    @property
+    def known(self) -> bool:
+        """True when the reading is usable (fresh or recently fresh)."""
+        return self.state in ("ok", "stale") and self.percent is not None
 
 
 @dataclass(frozen=True)
@@ -289,26 +373,57 @@ class ApprovalHold:
 
 
 @dataclass(frozen=True)
+class ServiceUpdate:
+    """The update-check result for one service of a stack."""
+
+    name: str
+    container_id: str | None
+    image: str | None
+    current: str | None
+    remote: str | None
+    update_available: bool
+
+    @classmethod
+    def from_api(cls, d: dict) -> ServiceUpdate:
+        return cls(
+            name=str(d.get("serviceName") or ""),
+            container_id=_opt_str(d.get("containerId")),
+            image=_opt_str(d.get("image")),
+            current=_opt_str(d.get("currentDigest")),
+            remote=_opt_str(d.get("remoteDigest")),
+            update_available=bool(d.get("updateAvailable", False)),
+        )
+
+
+@dataclass(frozen=True)
 class UpdateInfo:
     update_available: bool
     current: str | None
     remote: str | None
     # Why the check failed (e.g. registry rate limit). A failed check is not "up to date".
     error: str | None = None
+    # The image reference the check looked at (containers).
+    image: str | None = None
+    # Per-service results (stacks).
+    services: tuple[ServiceUpdate, ...] = ()
 
     @classmethod
     def from_api(cls, d: dict) -> UpdateInfo:
         error = _opt_str(d.get("error"))
-        if error is None:
+        raw = d.get("services")
+        services = tuple(
+            ServiceUpdate.from_api(svc) for svc in raw if isinstance(svc, dict)
+        ) if isinstance(raw, list) else ()
+        if error is None and isinstance(raw, list):
             # Stack results carry errors per service, not on the stack itself.
-            services = d.get("services")
-            if isinstance(services, list):
-                for svc in services:
-                    if isinstance(svc, dict) and (error := _opt_str(svc.get("error"))):
-                        break
+            for svc in raw:
+                if isinstance(svc, dict) and (error := _opt_str(svc.get("error"))):
+                    break
         return cls(
             update_available=bool(d.get("updateAvailable", False)),
             current=_opt_str(d.get("currentDigest") or d.get("currentVersion")),
             remote=_opt_str(d.get("remoteDigest") or d.get("latestVersion")),
             error=error,
+            image=_opt_str(d.get("image")),
+            services=services,
         )

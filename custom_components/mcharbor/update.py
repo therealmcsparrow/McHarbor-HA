@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import McHarborConfigEntry
 from .actions import PERM_CONTAINERS, PERM_STACKS, ContainerControl, StackControl, action_failed
-from .api.models import UpdateInfo
+from .api.models import Container, ServiceUpdate, UpdateInfo
 from .coordinator import EnvironmentCoordinator, UpdateCoordinator
 from .entity import track_new_objects
 
@@ -25,11 +25,62 @@ _STACK_CURRENT = "current"
 _STACK_AVAILABLE = "update available"
 
 
+_MAX_SUMMARY_LEN = 255
+# Set by most images (OCI annotation); Docker copies image labels onto the container.
+VERSION_LABEL = "org.opencontainers.image.version"
+_COMPOSE_PROJECT = "com.docker.compose.project"
+_COMPOSE_SERVICE = "com.docker.compose.service"
+
+
 def _short_digest(value: str | None) -> str | None:
     """First 12 hex characters of a digest, without the `sha256:` prefix."""
     if not value:
         return None
     return value.removeprefix("sha256:")[:_DIGEST_LEN]
+
+
+def image_tag(image: str | None) -> str | None:
+    """The tag of an image reference: `latest` when it names none, None for a bare id."""
+    if not image or image.startswith("sha256:"):
+        return None
+    ref, _, digest = image.partition("@")
+    last = ref.rsplit("/", 1)[-1]  # a registry port is not a tag
+    if ":" in last:
+        return last.rsplit(":", 1)[1] or None
+    return None if digest else "latest"
+
+
+def _with_digest(text: str | None, digest: str | None) -> str | None:
+    short = _short_digest(digest)
+    if text and short:
+        return f"{text} ({short})"
+    return text or short
+
+
+def image_versions(
+    container: Container | None,
+    image: str | None,
+    current: str | None,
+    remote: str | None,
+    update_available: bool,
+) -> tuple[str | None, str | None]:
+    """(installed, latest) for one image.
+
+    Installed is the image's version label when it has one, else its tag and digest.
+    McHarbor compares digests only, so the new image's version number is unknown:
+    latest names the tag and the new digest.
+    """
+    if container is not None:
+        image = container.image or image
+        label = (container.labels.get(VERSION_LABEL) or "").strip() or None
+    else:
+        label = None
+    tag = image_tag(image)
+    installed = label or _with_digest(tag, current)
+    if not update_available or not remote:
+        return installed, installed
+    latest = _with_digest(tag, remote)
+    return installed, latest if latest is not None else installed
 
 
 async def async_setup_entry(
@@ -123,6 +174,10 @@ class _CheckedUpdate:
             return None, None
         return self._versions(info)
 
+    def version_is_newer(self, latest_version: str, installed_version: str) -> bool:
+        # The check decides whether an update exists; these strings only describe it.
+        return latest_version != installed_version
+
     @property
     def installed_version(self) -> str | None:
         return self._checked()[0]
@@ -162,8 +217,73 @@ class StackUpdate(_CheckedUpdate, StackControl, UpdateEntity):
     def _unregister(self) -> None:
         self._updates.unregister_stack(self._stack_name)
 
+    def _service_container(self, svc: ServiceUpdate) -> Container | None:
+        data = self.coordinator.data
+        if data is None:
+            return None
+        cid = svc.container_id
+        if cid:
+            for container in data.containers.values():
+                if container.id and (container.id.startswith(cid) or cid.startswith(container.id)):
+                    return container
+        for container in data.containers.values():
+            labels = container.labels
+            if (
+                labels.get(_COMPOSE_PROJECT) == self._stack_name
+                and labels.get(_COMPOSE_SERVICE) == svc.name
+            ):
+                return container
+        return None
+
+    def _service_versions(self, info: UpdateInfo) -> list[tuple[str, str | None, str | None]]:
+        """(service, installed, latest) per service."""
+        return [
+            (
+                svc.name,
+                *image_versions(
+                    self._service_container(svc),
+                    svc.image,
+                    svc.current,
+                    svc.remote,
+                    svc.update_available,
+                ),
+            )
+            for svc in info.services
+        ]
+
     def _versions(self, info: UpdateInfo) -> tuple[str | None, str | None]:
-        return _STACK_CURRENT, _STACK_AVAILABLE if info.update_available else _STACK_CURRENT
+        rows = self._service_versions(info)
+        updated = [row for row in rows if row[1] != row[2]]
+        lead = updated[0] if updated else (rows[0] if rows else None)
+        if lead is None or lead[1] is None:
+            # Nothing to name (no service results): say only whether there is an update.
+            return _STACK_CURRENT, _STACK_AVAILABLE if info.update_available else _STACK_CURRENT
+        name, installed, latest = lead
+        if len(rows) > 1:
+            installed = f"{name}: {installed}"
+            latest = f"{name}: {latest}"
+            if len(updated) > 1:
+                latest += f" (+{len(updated) - 1} more)"
+        if info.update_available and not updated:
+            latest = _STACK_AVAILABLE
+        return installed, latest
+
+    @property
+    def release_summary(self) -> str | None:
+        info = self._info()
+        if info is None or info.error or not info.update_available:
+            return None
+        lines = [
+            f"{name}: {installed} → {latest}"
+            for name, installed, latest in self._service_versions(info)
+            if installed != latest
+        ]
+        if not lines:
+            return None
+        summary = "\n".join(lines)
+        if len(summary) > _MAX_SUMMARY_LEN:
+            summary = summary[: _MAX_SUMMARY_LEN - 1] + "…"
+        return summary
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         stack = self._stack
@@ -199,11 +319,9 @@ class ContainerUpdate(_CheckedUpdate, ContainerControl, UpdateEntity):
         self._updates.unregister_container(self._container_name)
 
     def _versions(self, info: UpdateInfo) -> tuple[str | None, str | None]:
-        installed = _short_digest(info.current)
-        if not info.update_available:
-            return installed, installed
-        remote = _short_digest(info.remote)
-        return installed, remote if remote is not None else installed
+        return image_versions(
+            self._container, info.image, info.current, info.remote, info.update_available
+        )
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
         # The container Id changes on recreate, so _run reads the current one.

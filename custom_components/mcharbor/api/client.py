@@ -28,6 +28,8 @@ from .models import (
     ContainerStats,
     Environment,
     Health,
+    HostDisk,
+    HostInfo,
     Permissions,
     Stack,
     UpdateInfo,
@@ -247,6 +249,18 @@ class McHarborClient:
     async def get_environments(self) -> list[Environment]:
         data = await self._request("GET", self._path("environments"))
         return [Environment.from_api(d) for d in self._dicts(data)]
+
+    # ---- host ----------------------------------------------------------
+
+    async def get_host_info(self, env_id: str) -> HostInfo:
+        data = await self._request("GET", self._path("metrics", "host"), params={"env": env_id})
+        return HostInfo.from_api(data if isinstance(data, dict) else {})
+
+    async def get_host_disk(self, env_id: str) -> HostDisk:
+        data = await self._request(
+            "GET", self._path("metrics", "host", "fs"), params={"env": env_id}
+        )
+        return HostDisk.from_api(data if isinstance(data, dict) else {})
 
     # ---- containers ----------------------------------------------------
 
