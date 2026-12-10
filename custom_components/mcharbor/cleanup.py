@@ -78,7 +78,7 @@ def remove_transient_devices(
     for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
         found = container_name(data, device)
         if found is not None and is_transient_name(found[1]):
-            registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+            registry.async_remove_device(device.id)
 
 
 def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
@@ -147,7 +147,7 @@ class GoneDeviceRemover:
                 changed = True
             elif now - since >= self._after:
                 _LOGGER.info("Removing device %s: gone from McHarbor since %s", device.name, since)
-                registry.async_update_device(device.id, remove_config_entry_id=self._entry.entry_id)
+                registry.async_remove_device(device.id)
                 del self._since[identifier]
                 changed = True
         # Back again, or the device was deleted: forget the time.

@@ -2,6 +2,16 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.7] - 2026-12-10
+
+### Fixed
+
+- Updates no longer add devices for McHarbor's short-lived helper containers. These run around an update (bind path checks, image scans, secret volumes, host commands) under a random name such as `hungry_wozniak`, so the name alone did not give them away. One-off `docker compose run` containers are ignored too.
+- A container that Docker is removing, and lists without a name, no longer becomes a device named after its 64-character id. Devices earlier versions added that way are removed at startup.
+- A container's entities stay available while it is updated. During the image pull only a container with a temporary name is left, which was ignored, so every entity became unavailable until the update was done.
+- Compose containers are shown under their stack. McHarbor only reports the stack of containers linked to one by hand, and loses that link when an update recreates the container, so containers sat under, or moved back to, the environment.
+- A container rename is picked up right away instead of at the next refresh, up to 5 minutes later.
+
 ## [2026.12.6] - 2026-12-09
 
 ### Fixed

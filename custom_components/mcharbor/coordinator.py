@@ -31,6 +31,7 @@ from .api.models import (
     HostInfo,
     Stack,
     UpdateInfo,
+    recreated_name,
 )
 from .api.sse import SseEvent
 from .api.status import COMPOSE_PROJECT_LABEL, derive_stack_status
@@ -52,7 +53,7 @@ _STACKS_TOLERATED = (McHarborConnectionError, McHarborApiError, McHarborPermissi
 
 _RUNNING_ACTIONS = frozenset({"start", "unpause", "restart"})
 _EXITED_ACTIONS = frozenset({"die", "stop", "kill"})
-_REFRESH_ACTIONS = frozenset({"create", "destroy"})
+_REFRESH_ACTIONS = frozenset({"create", "destroy", "rename"})
 
 
 @dataclass
@@ -139,11 +140,7 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
                 raise UpdateFailed(f"environment {self.env_id} not found") from None
             if not environment.connected:
                 raise UpdateFailed(f"environment {self.env_id} is not connected") from None
-            # Names a container has only while it is recreated would become devices
-            # of their own that outlive the recreate.
-            containers = [
-                c for c in await self.client.get_containers(self.env_id) if not c.transient
-            ]
+            by_name = self._by_name(await self.client.get_containers(self.env_id))
             try:
                 stacks = await self.client.get_stacks(self.env_id)
             except _STACKS_TOLERATED as err:
@@ -151,11 +148,10 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
                 stacks = list(self.data.stacks.values()) if self.data else []
             else:
                 self._stacks_failing = False
-            by_name = {c.name: c for c in containers}
             stats: dict[str, ContainerStats] = {}
             if self.stats_wanted:
                 by_id = await self.client.get_container_stats(self.env_id)
-                id_to_name = {c.id: c.name for c in containers}
+                id_to_name = {c.id: c.name for c in by_name.values()}
                 stats = {id_to_name[cid]: s for cid, s in by_id.items() if cid in id_to_name}
         except McHarborAuthError as err:
             raise ConfigEntryAuthFailed("API key rejected") from err
@@ -171,6 +167,23 @@ class EnvironmentCoordinator(DataUpdateCoordinator[EnvironmentData]):
             stacks={s.name: s for s in stacks},
             stats=stats,
         )
+
+    def _by_name(self, listed: list[Container]) -> dict[str, Container]:
+        """The listed containers by name, without the temporary ones of an update.
+
+        Those would become devices of their own that outlive the update. But while a
+        known container is recreated (an image pull can take minutes) only one with a
+        temporary name is left of it; that one stands in, so its entities stay available.
+        """
+        by_name = {c.name: c for c in listed if not c.transient}
+        known = self.data.containers if self.data else {}
+        for container in listed:
+            if not container.transient or container.helper:
+                continue
+            name = recreated_name(container.name)
+            if name is not None and name in known and name not in by_name:
+                by_name[name] = replace(container, name=name)
+        return by_name
 
     # ---- live events ----------------------------------------------------
 

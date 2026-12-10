@@ -132,6 +132,35 @@ async def test_refresh_skips_names_that_only_exist_during_recreate(hass):
     assert set(data.containers) == {"web"}
 
 
+@pytest.mark.parametrize("temporary", ["web-old-1765195200", "0123456789ab_web"])
+async def test_container_stays_listed_while_it_is_recreated(hass, temporary):
+    """Between the rename and the replacement no container has the real name."""
+    client = _client()
+    coord = _coord(hass, client)
+    coord.async_set_updated_data(await coord._async_update_data())
+    client.get_containers.return_value = [
+        _container("c9", temporary, state="exited"),
+        _container("c2", "db"),
+    ]
+    for _ in range(2):  # an image pull lasts several refreshes
+        coord.async_set_updated_data(await coord._async_update_data())
+        assert set(coord.data.containers) == {"web", "db"}
+        assert coord.data.containers["web"].name == "web"
+        assert coord.data.containers["web"].id == "c9"
+        assert coord.data.containers["web"].state == "exited"
+    # The replacement wins, whatever the order, while the old one is still there.
+    client.get_containers.return_value.append(_container("c10", "web"))
+    data = await coord._async_update_data()
+    assert data.containers["web"].id == "c10"
+    await coord.async_shutdown()
+
+
+async def test_temporary_name_of_an_unknown_container_adds_nothing(hass):
+    client = _client(containers=[_container("c9", "left-old-1765195200")])
+    data = await _coord(hass, client)._async_update_data()
+    assert data.containers == {}
+
+
 async def test_stats_fetched_only_when_wanted(hass):
     client = _client()
     coord = _coord(hass, client)
@@ -287,7 +316,7 @@ async def test_event_without_data_is_ignored(hass):
     assert coord.data is None
 
 
-@pytest.mark.parametrize("action", ["create", "destroy"])
+@pytest.mark.parametrize("action", ["create", "destroy", "rename"])
 async def test_create_destroy_request_refresh(hass, action):
     coord = _coord(hass, _client())
     coord.async_set_updated_data(await coord._async_update_data())

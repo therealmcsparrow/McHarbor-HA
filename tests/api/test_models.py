@@ -25,6 +25,7 @@ from custom_components.mcharbor.api.models import (
     UpdateInfo,
     is_transient_name,
     parse_version,
+    recreated_name,
 )
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
@@ -256,6 +257,61 @@ def test_transient_recreate_names(name):
 )
 def test_regular_names_are_not_transient(name):
     assert not is_transient_name(name)
+
+
+def _api(**kw):
+    return {"Id": "ab" * 32, "Names": ["/plex"], "Image": "img", "State": "running", **kw}
+
+
+def test_container_without_a_name_is_transient():
+    """Docker can list a container that is being removed without any name."""
+    c = Container.from_api(_api(Names=None))
+    assert c.transient
+    assert is_transient_name("ab" * 32)
+
+
+def test_container_name_ignores_link_aliases():
+    c = Container.from_api(_api(Names=["/other/plex-alias", "/plex"]))
+    assert c.name == "plex"
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {"com.mcharbor.helper": "host-command"},
+        {"com.mcharbor.secret-volume": "seeder"},
+        {"com.mcharbor.sbom-runner": "true"},
+        {"com.docker.compose.oneoff": "True", "com.docker.compose.project": "media"},
+    ],
+)
+def test_helper_containers_are_transient(labels):
+    """McHarbor's helpers have no name of their own, so Docker gives them a random one."""
+    assert Container.from_api(_api(Names=["/hungry_wozniak"], Labels=labels)).transient
+
+
+def test_compose_service_is_not_transient():
+    labels = {"com.docker.compose.oneoff": "False", "com.docker.compose.project": "media"}
+    assert not Container.from_api(_api(Labels=labels)).transient
+
+
+def test_stack_name_falls_back_to_compose_project():
+    """McHarbor sends StackName only for containers linked to a stack by hand."""
+    labels = {"com.docker.compose.project": "media"}
+    assert Container.from_api(_api(Labels=labels)).stack_name == "media"
+    assert Container.from_api(_api(Labels=labels, StackName="linked")).stack_name == "linked"
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("plex-old-1765195200", "plex"),
+        ("0123456789ab_media-plex-1", "media-plex-1"),
+        ("mcharbor-recreate-0123456789ab-d4mq2", None),
+        ("plex", None),
+    ],
+)
+def test_recreated_name(name, expected):
+    assert recreated_name(name) == expected
 
 
 # ---- host ------------------------------------------------------------------

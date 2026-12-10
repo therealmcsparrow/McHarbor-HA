@@ -8,12 +8,13 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from custom_components.mcharbor.api.models import HostDisk, Permissions
+from custom_components.mcharbor.api.models import Container, HostDisk, Permissions
 from custom_components.mcharbor.const import DOMAIN
 from tests._setup import (
     HOST_INFO,
     IID,
     NARROW,
+    PROJECT,
     container,
     make_client,
     make_entry,
@@ -166,6 +167,44 @@ async def test_container_seen_before_its_stack_is_reparented_to_it(hass):
     media = devices.async_get_device_by_identifier((DOMAIN, f"{IID}_stack_media"), entry.entry_id)
     assert plex is not None
     assert plex.via_device_id == media.id
+
+
+async def test_devices_and_states_survive_a_container_update(hass):
+    """A recreate, step by step as McHarbor lists it, changes no device and no parent."""
+    raw = {"Id": "id-plex", "Names": ["/plex"], "Image": "img", "State": "running",
+           "Labels": {PROJECT: "media"}}
+    old = {**raw, "Names": ["/plex-old-1765195200"], "State": "exited"}
+    helper = {"Id": "h", "Names": ["/hungry_wozniak"], "State": "running",
+              "Labels": {"com.mcharbor.helper": "host-command"}}
+    temp = {**raw, "Id": "new", "Names": ["/mcharbor-recreate-0123456789ab-x"], "State": "created"}
+    new = {**raw, "Id": "new"}
+
+    client = make_client(containers=[Container.from_api(raw)])
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    pre_enable(hass, entry, "sensor", "1_container_plex_state", "plex_state")
+    await setup(hass, entry, client)
+    registry = dr.async_get(hass)
+
+    def devices():
+        found = dr.async_entries_for_config_entry(registry, entry.entry_id)
+        return {d.id: (d.identifiers, d.via_device_id) for d in found}
+
+    before = devices()
+    plex = registry.async_get_device_by_identifier(
+        (DOMAIN, f"{IID}_1_container_plex"), entry.entry_id
+    )
+    media = registry.async_get_device_by_identifier((DOMAIN, f"{IID}_stack_media"), entry.entry_id)
+    assert plex.via_device_id == media.id
+
+    unnamed = {**raw, "Id": "ab" * 32, "Names": []}
+    for step in ([old, helper], [old, temp], [old, new], [unnamed, new], [new]):
+        client.get_containers.return_value = [Container.from_api(c) for c in step]
+        await entry.runtime_data.environments["1"].async_refresh()
+        await hass.async_block_till_done()
+        assert devices() == before
+        assert hass.states.get("sensor.plex_state").state != "unavailable"
+    assert hass.states.get("sensor.plex_state").state == "running"
 
 
 async def test_container_whose_stack_is_never_listed_stays_under_environment(hass):
