@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from .status import COMPOSE_PROJECT_LABEL
+
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 _HEALTH_RE = re.compile(r"\((?:health:\s*)?(healthy|unhealthy|starting)\)")
 
@@ -133,15 +135,21 @@ class Container:
     def from_api(cls, d: dict) -> Container:
         names = d.get("Names") or []
         cid = str(d.get("Id", ""))
-        name = names[0].lstrip("/") if names else cid
+        # A legacy link adds `/<other container>/<alias>`; the own name has one slash.
+        # Docker lists a container it is removing without any name.
+        own = next((n for n in names if "/" not in n.lstrip("/")), None)
+        name = own.lstrip("/") if own else cid
+        labels = dict(d.get("Labels") or {})
         return cls(
             id=cid,
             name=name,
             image=str(d.get("Image", "")),
             state=str(d.get("State", "")),
             status=str(d.get("Status", "")),
-            labels=dict(d.get("Labels") or {}),
-            stack_name=_opt_str(d.get("StackName")),
+            labels=labels,
+            # McHarbor sends StackName only for a container linked to a stack by hand,
+            # and loses that link when the container is recreated under a new id.
+            stack_name=_opt_str(d.get("StackName")) or _opt_str(labels.get(COMPOSE_PROJECT_LABEL)),
             protected=bool(d.get("Protected", False)),
         )
 
@@ -152,8 +160,26 @@ class Container:
 
     @property
     def transient(self) -> bool:
-        """True for a name that only exists while a container is being recreated."""
-        return is_transient_name(self.name)
+        """True for a container, or a name of one, that only exists for a short task."""
+        return self.helper or is_transient_name(self.name)
+
+    @property
+    def helper(self) -> bool:
+        """True for a short-lived helper, which often has a random name.
+
+        McHarbor runs them around updates (bind path checks, image scans, secret
+        volumes, host commands); `docker compose run` makes one-off containers.
+        """
+        return (
+            not _HELPER_LABELS.isdisjoint(self.labels)
+            or str(self.labels.get(_ONEOFF_LABEL)).lower() == "true"
+        )
+
+
+_HELPER_LABELS = frozenset(
+    {"com.mcharbor.helper", "com.mcharbor.secret-volume", "com.mcharbor.sbom-runner"}
+)
+_ONEOFF_LABEL = "com.docker.compose.oneoff"
 
 
 # McHarbor's recreate renames the old container to `<name>-old-<unix time>` and
@@ -165,7 +191,8 @@ class Container:
 _RECREATE_PREFIX = "mcharbor-recreate-"
 _HELPER_PREFIXES = ("mcharbor-compose-helper-", "mcharbor-agent-recreate-helper-")
 _OLD_SUFFIX_RE = re.compile(r"-old-\d{9,}$")
-_SHORT_ID_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_.")
+_SHORT_ID_PREFIX_RE = re.compile(r"^[0-9a-f]{12}_(?=.)")
+_FULL_ID_RE = re.compile(r"^[0-9a-f]{64}$")  # a container without a name
 
 
 def is_transient_name(name: str) -> bool:
@@ -175,7 +202,17 @@ def is_transient_name(name: str) -> bool:
         or name.startswith(_HELPER_PREFIXES)
         or _OLD_SUFFIX_RE.search(name) is not None
         or _SHORT_ID_PREFIX_RE.match(name) is not None
+        or _FULL_ID_RE.match(name) is not None
     )
+
+
+def recreated_name(name: str) -> str | None:
+    """The real name behind a recreate's temporary one; None if it holds none."""
+    for pattern in (_OLD_SUFFIX_RE, _SHORT_ID_PREFIX_RE):
+        real = pattern.sub("", name)
+        if real != name:
+            return real or None
+    return None
 
 
 @dataclass(frozen=True)
