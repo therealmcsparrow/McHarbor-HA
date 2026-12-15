@@ -467,6 +467,7 @@ automation:
 - Alerts are polled every 60 seconds, so an alert can show up to a minute late.
 - While the event stream is down, state updates arrive every 30 seconds instead of within seconds.
 - Image update checks run at most every 6 hours by default, and only for entities you enabled.
+- A container you take out of a stack in McHarbor stays under that stack in Home Assistant until the stack is deleted. McHarbor reports this the same way as a container that lost its stack link during an update.
 - On commercial, enterprise, trial and NFR installs, and when McHarbor reports a tier it cannot read, a key that is too broad is refused. See [Key scope](#key-scope-commercial-and-homelab-installs).
 - Without `account.self.manage`, Home Assistant cannot run an approved action. You run it in McHarbor.
 - Tests run against Home Assistant 2026.10.x. Later releases up to 2026.12 are listed as supported, but have not been tested in CI. The minimum is 2026.10.0.
