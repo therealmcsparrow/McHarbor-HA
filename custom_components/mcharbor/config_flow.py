@@ -22,6 +22,9 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .api.client import McHarborClient, normalize_url
@@ -58,6 +61,9 @@ from .policy import Verdict, key_scope_verdict, missing_required, version_suppor
 _LOGGER = logging.getLogger(__name__)
 
 MAX_PLACEHOLDER_LEN = 200
+
+# Masks the API key in the form.
+_API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
 def _cap(text: str) -> str:
@@ -174,7 +180,7 @@ def _user_schema(defaults: Mapping[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_URL, default=defaults.get(CONF_URL, "")): str,
-            vol.Required(CONF_API_KEY): str,
+            vol.Required(CONF_API_KEY): _API_KEY_SELECTOR,
             vol.Required(CONF_VERIFY_SSL, default=defaults.get(CONF_VERIFY_SSL, True)): bool,
         }
     )
@@ -322,7 +328,7 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
                 )
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Required(CONF_API_KEY): str}),
+            data_schema=vol.Schema({vol.Required(CONF_API_KEY): _API_KEY_SELECTOR}),
             errors=errors,
             description_placeholders={
                 "url": entry.data[CONF_URL],

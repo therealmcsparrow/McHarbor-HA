@@ -14,7 +14,6 @@ It talks to McHarbor only through its public HTTP API, with an API key you creat
 
 - Domain: `mcharbor`
 - Licence: Apache-2.0 (see [Brand note](#brand-note))
-- Version: 0.1.0
 
 ## What it does
 
@@ -41,13 +40,12 @@ It talks to McHarbor only through its public HTTP API, with an API key you creat
 
 ## Install
 
-The integration is not in the default HACS list yet. Add it as a custom repository.
-
 1. In Home Assistant, open HACS.
-2. Open the menu in the top right and choose **Custom repositories**.
-3. Enter `https://github.com/therealmcsparrow/McHarbor-HA` and choose the type **Integration**.
-4. Find **McHarbor** in HACS, download it, and restart Home Assistant.
-5. Go to **Settings > Devices & services > Add integration** and pick **McHarbor**.
+2. Search for **McHarbor** and download it.
+3. Restart Home Assistant.
+4. Go to **Settings > Devices & services > Add integration** and pick **McHarbor**.
+
+If HACS does not list it yet, add it as a custom repository first: open the menu in the top right of HACS, choose **Custom repositories**, enter `https://github.com/therealmcsparrow/McHarbor-HA` and choose the type **Integration**.
 
 ## Create the API key
 
