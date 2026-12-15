@@ -7,7 +7,7 @@ from datetime import timedelta
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 
-from custom_components.mcharbor.const import CONF_REMOVE_GONE_DAYS, DOMAIN
+from custom_components.mcharbor.const import CONF_REMOVE_GONE_HOURS, DOMAIN
 from tests._setup import IID, make_client, make_entry, setup
 
 GONE_STACK = f"{IID}_stack_gone"
@@ -46,7 +46,7 @@ async def test_off_by_default(hass, freezer):
 
 
 async def test_gone_devices_are_removed_after_the_set_days(hass, freezer, hass_storage):
-    entry = make_entry(**{CONF_REMOVE_GONE_DAYS: 7})
+    entry = make_entry(**{CONF_REMOVE_GONE_HOURS: 7 * 24})
     entry.add_to_hass(hass)
     _register(hass, entry, GONE_STACK, GONE_CONTAINER)
     await setup(hass, entry, make_client())
@@ -68,7 +68,7 @@ async def test_gone_devices_are_removed_after_the_set_days(hass, freezer, hass_s
 
 
 async def test_coming_back_restarts_the_wait(hass, freezer):
-    entry = make_entry(**{CONF_REMOVE_GONE_DAYS: 7})
+    entry = make_entry(**{CONF_REMOVE_GONE_HOURS: 7 * 24})
     entry.add_to_hass(hass)
     _register(hass, entry, GONE_STACK)
     await setup(hass, entry, make_client())
@@ -86,7 +86,7 @@ async def test_coming_back_restarts_the_wait(hass, freezer):
 
 
 async def test_unreadable_environment_neither_removes_nor_restarts(hass, freezer):
-    entry = make_entry(**{CONF_REMOVE_GONE_DAYS: 7})
+    entry = make_entry(**{CONF_REMOVE_GONE_HOURS: 7 * 24})
     entry.add_to_hass(hass)
     _register(hass, entry, GONE_STACK)
     await setup(hass, entry, make_client())
@@ -104,7 +104,7 @@ async def test_unreadable_environment_neither_removes_nor_restarts(hass, freezer
 
 
 async def test_wait_survives_a_restart(hass, hass_storage):
-    entry = make_entry(**{CONF_REMOVE_GONE_DAYS: 7})
+    entry = make_entry(**{CONF_REMOVE_GONE_HOURS: 7 * 24})
     since = (dt_util.utcnow() - timedelta(days=8)).isoformat()
     hass_storage[_store_key(entry)] = {
         "version": 1,
