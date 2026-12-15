@@ -42,15 +42,15 @@ from .const import (
     CONF_ALERT_NOTIFICATIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
-    CONF_REMOVE_GONE_DAYS,
+    CONF_REMOVE_GONE_HOURS,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
     DEFAULT_ALERT_NOTIFICATIONS,
-    DEFAULT_REMOVE_GONE_DAYS,
+    DEFAULT_REMOVE_GONE_HOURS,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
-    MAX_REMOVE_GONE_DAYS,
+    MAX_REMOVE_GONE_HOURS,
     MIN_MCHARBOR_VERSION,
     MIN_UPDATE_INTERVAL_HOURS,
     REQUIRED_PERMISSIONS,
@@ -231,6 +231,7 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
     """Handle the McHarbor config flow."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         self._url = ""
@@ -411,16 +412,16 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                     default=current.get(CONF_ALERT_NOTIFICATIONS, DEFAULT_ALERT_NOTIFICATIONS),
                 ): bool,
                 vol.Required(
-                    CONF_REMOVE_GONE_DAYS,
-                    default=current.get(CONF_REMOVE_GONE_DAYS, DEFAULT_REMOVE_GONE_DAYS),
+                    CONF_REMOVE_GONE_HOURS,
+                    default=current.get(CONF_REMOVE_GONE_HOURS, DEFAULT_REMOVE_GONE_HOURS),
                 ): vol.All(
                     NumberSelector(
                         NumberSelectorConfig(
                             min=0,
-                            max=MAX_REMOVE_GONE_DAYS,
+                            max=MAX_REMOVE_GONE_HOURS,
                             step=1,
                             mode=NumberSelectorMode.BOX,
-                            unit_of_measurement="days",
+                            unit_of_measurement="h",
                         )
                     ),
                     vol.Coerce(int),

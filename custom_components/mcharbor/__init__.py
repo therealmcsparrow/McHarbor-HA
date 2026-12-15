@@ -37,14 +37,14 @@ from .const import (
     ALLOWED_PERMISSIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
-    CONF_REMOVE_GONE_DAYS,
+    CONF_REMOVE_GONE_HOURS,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
-    DEFAULT_REMOVE_GONE_DAYS,
+    DEFAULT_REMOVE_GONE_HOURS,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
-    MAX_REMOVE_GONE_DAYS,
+    MAX_REMOVE_GONE_HOURS,
     MIN_UPDATE_INTERVAL_HOURS,
     PERM_HOST_VIEW,
     USER_AGENT,
@@ -114,11 +114,14 @@ def _extra_permissions(perms: Permissions) -> str:
     return text
 
 
-def _remove_gone_days(entry: ConfigEntry) -> int:
-    value = entry.options.get(CONF_REMOVE_GONE_DAYS, DEFAULT_REMOVE_GONE_DAYS)
+_LEGACY_REMOVE_GONE_DAYS = "remove_gone_days"
+
+
+def _remove_gone_hours(entry: ConfigEntry) -> int:
+    value = entry.options.get(CONF_REMOVE_GONE_HOURS, DEFAULT_REMOVE_GONE_HOURS)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return DEFAULT_REMOVE_GONE_DAYS
-    return min(MAX_REMOVE_GONE_DAYS, max(0, int(value)))
+        return DEFAULT_REMOVE_GONE_HOURS
+    return min(MAX_REMOVE_GONE_HOURS, max(0, int(value)))
 
 
 def _update_interval_hours(entry: ConfigEntry) -> int:
@@ -253,8 +256,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
                 config_entry_id=entry.entry_id, **environment_device(data, environment)
             )
         remove_transient_devices(device_registry, entry, data)
-        if days := _remove_gone_days(entry):
-            remover = GoneDeviceRemover(hass, entry, data, timedelta(days=days))
+        if hours := _remove_gone_hours(entry):
+            remover = GoneDeviceRemover(hass, entry, data, timedelta(hours=hours))
             await remover.async_load()
             remover.start()
         else:
@@ -308,6 +311,21 @@ async def _async_cleanup(data: McHarborData) -> None:
             await coordinator.async_shutdown()
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Shutting down a coordinator failed (%s)", type(err).__name__)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """1.1 -> 1.2: the device-removal delay moved from days to hours."""
+    if entry.version == 1 and entry.minor_version < 2:
+        options = dict(entry.options)
+        days = options.pop(_LEGACY_REMOVE_GONE_DAYS, None)
+        if (
+            CONF_REMOVE_GONE_HOURS not in options
+            and isinstance(days, (int, float))
+            and not isinstance(days, bool)
+        ):
+            options[CONF_REMOVE_GONE_HOURS] = min(MAX_REMOVE_GONE_HOURS, max(0, int(days)) * 24)
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=2)
+    return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:

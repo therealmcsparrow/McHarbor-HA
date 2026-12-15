@@ -73,14 +73,38 @@ def stack_device(data: McHarborData, env_id: str, stack: Stack) -> DeviceInfo:
     )
 
 
+def _kept_stack(data: McHarborData, env_id: str, own_identifier: str) -> str | None:
+    """Stack a container already hangs under, if that stack still exists.
+
+    McHarbor drops a hand-made stack link when it recreates a container, so the
+    API stops naming the stack. The device then stays where it is.
+    """
+    coordinator = data.environments[env_id]
+    snapshot = coordinator.data
+    if snapshot is None:
+        return None
+    registry = dr.async_get(coordinator.hass)
+    entry_id = coordinator.config_entry.entry_id
+    own = registry.async_get_device_by_identifier((DOMAIN, own_identifier), entry_id)
+    parent = registry.async_get(own.via_device_id) if own and own.via_device_id else None
+    if parent is None:
+        return None
+    for name in snapshot.stacks:
+        if (DOMAIN, f"{data.instance_id}_stack_{name}") in parent.identifiers:
+            return name
+    return None
+
+
 def container_device(data: McHarborData, env_id: str, container: Container) -> DeviceInfo:
+    own_identifier = f"{data.instance_id}_{env_id}_container_{container.name}"
     parents = [f"{data.instance_id}_{env_id}"]
-    if container.stack_name:
+    stack_name = container.stack_name or _kept_stack(data, env_id, own_identifier)
+    if stack_name:
         # Falls back to the environment if the stack device is not registered.
-        parents.insert(0, f"{data.instance_id}_stack_{container.stack_name}")
+        parents.insert(0, f"{data.instance_id}_stack_{stack_name}")
     return _with_parent(
         DeviceInfo(
-            identifiers={(DOMAIN, f"{data.instance_id}_{env_id}_container_{container.name}")},
+            identifiers={(DOMAIN, own_identifier)},
             name=container.name,
             manufacturer=MANUFACTURER,
             model="Container",
