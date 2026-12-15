@@ -2,6 +2,18 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2026.12.8] - 2026-12-15
+
+### Changed
+
+- The option to remove devices of deleted containers and stacks is now set in hours instead of days (0 is never, at most 8760). A value you set in days is converted once, so 2 days becomes 48 hours.
+
+### Fixed
+
+- The API key is masked while you type it, both when you set up the integration and when you enter a new key after it was rejected.
+- A container that McHarbor recreates during an update stays under its stack. McHarbor loses a container's hand-made stack link when it recreates it, which moved the device from its stack to the environment.
+- The README install steps now start with searching for McHarbor in HACS.
+
 ## [2026.12.7] - 2026-12-10
 
 ### Fixed
