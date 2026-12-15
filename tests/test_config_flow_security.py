@@ -6,6 +6,7 @@ import logging
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.selector import TextSelector, TextSelectorType
 
 from custom_components.mcharbor.api.errors import (
     McHarborApiError,
@@ -154,3 +155,34 @@ async def test_flow_builds_client_with_versioned_user_agent(hass, mock_client):
     assert mock_client.cls.call_args.kwargs["user_agent"] == USER_AGENT
     assert USER_AGENT.startswith("HomeAssistant-McHarbor/")
     assert USER_AGENT.split("/", 1)[1][0].isdigit()
+
+
+# ---- API key input must be masked ---------------------------------------------
+
+
+def _api_key_validator(result):
+    for marker, validator in result["data_schema"].schema.items():
+        if marker == CONF_API_KEY:
+            return validator
+    raise AssertionError("CONF_API_KEY not in schema")
+
+
+def _assert_password_selector(validator):
+    assert isinstance(validator, TextSelector)
+    assert validator.config["type"] == TextSelectorType.PASSWORD
+
+
+async def test_user_step_api_key_is_masked(hass, mock_client):
+    result = await hass.config_entries.flow.async_init(
+        "mcharbor", context={"source": "user"}
+    )
+    assert result["step_id"] == "user"
+    _assert_password_selector(_api_key_validator(result))
+
+
+async def test_reauth_step_api_key_is_masked(hass, mock_client):
+    entry = _entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    _assert_password_selector(_api_key_validator(result))
