@@ -241,6 +241,9 @@
     "approval_unknown": {
       "message": "That approval is not pending."
     },
+    "update_unavailable": {
+      "message": "There is no update to install any more."
+    },
     "approval_closed": {
       "message": "That approval is no longer open: it was decided, expired or withdrawn."
     },

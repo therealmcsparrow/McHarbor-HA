@@ -25,6 +25,8 @@ class Binding:
     expires_at: datetime
     # The notify target the button was sent to; it names the phone in the audit note.
     device: str | None = None
+    # A name for the outcome text ("Approved: media"); never a secret.
+    label: str = ""
 
 
 class ActionTokens:
@@ -50,6 +52,7 @@ class ActionTokens:
         expires_at: datetime,
         *,
         device: str | None = None,
+        label: str = "",
     ) -> str:
         """A new token for one button."""
         while True:
@@ -57,7 +60,7 @@ class ActionTokens:
             if token not in self._bindings:
                 break
         self._bindings[token] = Binding(
-            verb, entry_id, object_id, tag, frozenset(allowed_users), expires_at, device
+            verb, entry_id, object_id, tag, frozenset(allowed_users), expires_at, device, label
         )
         return token
 

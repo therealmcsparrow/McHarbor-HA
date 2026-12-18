@@ -985,6 +985,7 @@ def test_every_error_the_actions_raise_is_translated():
         "alert_not_acknowledgeable",
         "approval_unknown",
         "approval_closed",
+        "update_unavailable",
         "approval_already_decided",
         "decide_denied",
         "identity_unmapped",

@@ -57,6 +57,8 @@ VERB_ACK = "acknowledge_alert"
 VERB_APPROVE = "approve"
 VERB_DENY = "deny"
 VERBS = (VERB_CONTAINER, VERB_STACK, VERB_ACK, VERB_APPROVE, VERB_DENY)
+# Only the Install button of a phone notification runs this; it is not an action to call.
+VERB_INSTALL = "install"
 
 MAX_ID_LEN = 128
 MAX_NOTE_LEN = 500
@@ -68,14 +70,16 @@ KIND_CONTAINER = "container"
 KIND_STACK = "stack"
 KIND_ALERTS = "alerts"
 KIND_APPROVALS = "approvals"
-_KIND_OF_VERB = {
-    VERB_CONTAINER: KIND_CONTAINER,
-    VERB_STACK: KIND_STACK,
-    VERB_ACK: KIND_ALERTS,
-    VERB_APPROVE: KIND_APPROVALS,
-    VERB_DENY: KIND_APPROVALS,
+_KINDS_OF_VERB = {
+    VERB_CONTAINER: (KIND_CONTAINER,),
+    VERB_STACK: (KIND_STACK,),
+    VERB_ACK: (KIND_ALERTS,),
+    VERB_APPROVE: (KIND_APPROVALS,),
+    VERB_DENY: (KIND_APPROVALS,),
+    VERB_INSTALL: (KIND_CONTAINER, KIND_STACK),
 }
-_ADMIN_VERBS = frozenset({VERB_ACK, VERB_APPROVE, VERB_DENY})
+_ADMIN_VERBS = frozenset({VERB_ACK, VERB_APPROVE, VERB_DENY, VERB_INSTALL})
+MANAGED_STACK = "managed"  # the only stacks McHarbor can update
 
 # Refusals by policy or by McHarbor's rules; the audit calls them "denied".
 _DENIED_KEYS = frozenset(
@@ -105,6 +109,7 @@ _DATA_SCHEMAS: dict[str, vol.Schema] = {
     VERB_ACK: vol.Schema({vol.Required("alert"): _ID}),
     VERB_APPROVE: vol.Schema({vol.Required("approval"): _ID, vol.Optional("note"): _NOTE}),
     VERB_DENY: vol.Schema({vol.Required("approval"): _ID, vol.Optional("note"): _NOTE}),
+    VERB_INSTALL: vol.Schema({}),
 }
 # What the service call takes: the same, plus exactly one entity (no device or area).
 _CALL_SCHEMAS: dict[str, vol.Schema] = {
@@ -235,6 +240,10 @@ def _check_feature(verb: str, target: _Target) -> None:
     elif verb == VERB_ACK:
         scoped = scoped_permissions(perms, target.env_id or "")
         _require(can_act(feature_state("alert_ack", scoped, options)), "alert_ack")
+    elif verb == VERB_INSTALL:
+        feature = "container_control" if target.kind == KIND_CONTAINER else "stack_control"
+        scoped = scoped_permissions(perms, target.env_id or "")
+        _require(can_act(feature_state(feature, scoped, options)), feature)
     elif verb == VERB_APPROVE:
         _require(can_act(feature_state("approve", perms, options)), "approve")
     else:
@@ -306,7 +315,7 @@ def _decide_note(
     return f'{head}{"".join(quoted)}"'
 
 
-def _filed_by_a_username(approval: Any) -> bool:
+def filed_by_a_username(approval: Any) -> bool:
     """True if the approval names a plain user as its requester (not a plugin, not unknown)."""
     return (
         approval.method.strip().upper() != "PLUGIN"
@@ -341,7 +350,7 @@ async def _decide(
         mapped = mapped_user(hass, target.options, user_id, device)
         if approve and mapped.lower() == approval.requester_name.strip().lower():
             raise _refuse("separation_of_duties")
-        if approve and mode == IDENTITY_PHONE_MAP and not _filed_by_a_username(approval):
+        if approve and mode == IDENTITY_PHONE_MAP and not filed_by_a_username(approval):
             # The map holds usernames only, so a request that does not name its requester
             # as one (a plugin, or no id or name) cannot be compared: refuse.
             raise _refuse("separation_of_duties")
@@ -453,6 +462,53 @@ async def _control(
     return ACTION_RESULT_DONE if done else ACTION_RESULT_HELD
 
 
+async def _install(hass: HomeAssistant, target: _Target, entity_id: str, audit: _Audit) -> str:
+    """Install the update the entity offers: recreate the container, or update the stack."""
+    audit.object = target.name
+    state = hass.states.get(entity_id)
+    if state is None or state.state != "on":
+        raise _refuse("update_unavailable")
+    coordinator = target.data.environments[target.env_id or ""]
+    snapshot = coordinator.data
+    name = target.name or ""
+    client = target.data.client
+    env_id = coordinator.env_id
+    if target.kind == KIND_CONTAINER:
+        container = snapshot.containers.get(name) if snapshot is not None else None
+        if container is None or container.protected:
+            raise action_failed()
+        container_id = container.id  # read now: a recreated container has a new id
+        done = await run_action(
+            coordinator.hass,
+            target.data,
+            coordinator,
+            label=f"update container {name}",
+            entity_id=entity_id,
+            call=lambda: client.recreate_container(env_id, container_id),
+            permission=PERM_CONTAINERS,
+            refresh_stacks=container.stack_name is not None,
+        )
+    else:
+        stack = snapshot.stacks.get(name) if snapshot is not None else None
+        if stack is None or stack.protected or stack.type != MANAGED_STACK:
+            raise action_failed()
+        done = await run_action(
+            coordinator.hass,
+            target.data,
+            coordinator,
+            label=f"update stack {name}",
+            entity_id=entity_id,
+            call=lambda: client.stack_action(env_id, name, "update"),
+            permission=PERM_STACKS,
+        )
+    if not done:
+        return ACTION_RESULT_HELD
+    updates = target.data.updates.get(env_id)
+    if updates is not None:
+        await updates.async_refresh()  # shows the result as soon as the install ends
+    return ACTION_RESULT_DONE
+
+
 async def _dispatch(
     hass: HomeAssistant,
     verb: str,
@@ -465,10 +521,14 @@ async def _dispatch(
 ) -> str:
     target = _resolve(hass, entity_id)
     audit.entry_id = target.entry_id
-    if target.kind != _KIND_OF_VERB[verb]:
+    if target.kind not in _KINDS_OF_VERB[verb]:
+        raise _refuse("target_wrong_kind")
+    if verb == VERB_INSTALL and not entity_id.startswith("update."):
         raise _refuse("target_wrong_kind")
     names["user"] = await _check_caller(hass, verb, context, target)
     _check_feature(verb, target)
+    if verb == VERB_INSTALL:
+        return await _install(hass, target, entity_id, audit)
     if verb in (VERB_CONTAINER, VERB_STACK):
         return await _control(verb, target, data, entity_id, audit)
     if verb == VERB_ACK:

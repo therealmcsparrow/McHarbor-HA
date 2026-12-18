@@ -103,6 +103,8 @@ ACTION_RESULT_DONE = "done"
 ACTION_RESULT_HELD = "held"
 ACTION_RESULT_DENIED = "denied"
 ACTION_RESULT_FAILED = "failed"
+# A phone button whose request, alert or update was gone by the time it was tapped.
+ACTION_RESULT_EXPIRED = "expired"
 
 # Optional permission that adds the host sensors of an environment.
 PERM_HOST_VIEW = "host.view"

@@ -61,6 +61,7 @@ from .features import feature_state, scoped_permissions, unused_permissions
 from .insights import HealthCoordinator
 from .live import EventListener
 from .maintenance import MaintenanceCoordinator
+from .notify_actions import NotifyActions, async_setup_listener
 from .policy import ALLOWED_PERMISSIONS, Verdict
 from .services import async_register_services
 
@@ -106,6 +107,8 @@ class McHarborData:
     health: dict[str, HealthCoordinator] = field(default_factory=dict)
     backups: dict[str, BackupsCoordinator] = field(default_factory=dict)
     maintenance: MaintenanceCoordinator | None = None
+    # Phone notifications with buttons; None unless a notify feature is on.
+    notify: NotifyActions | None = None
     tier: str | None = None
     verdict: Verdict = Verdict.OK
     # Built in async_setup_entry once this object exists (the tracker needs it).
@@ -233,6 +236,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the actions once; they work on whichever entry the target entity belongs to."""
     async_register_services(hass)
+    async_setup_listener(hass)
     return True
 
 
@@ -359,6 +363,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             listener.start()
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        notify = NotifyActions(hass, entry, data)
+        if notify.wanted:
+            # Only when a notify feature is on: otherwise nothing listens or sends.
+            data.notify = notify
+            notify.start()
+            entry.async_on_unload(notify.stop)
         for env_id, host in data.hosts.items():
             # First reading in the background; polling continues while a sensor listens.
             entry.async_create_background_task(
