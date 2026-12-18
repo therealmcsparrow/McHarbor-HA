@@ -37,6 +37,7 @@ from .models import (
     Permissions,
     Stack,
     UpdateInfo,
+    _float,
     _opt_str,
 )
 from .sse import SseEvent, parse_sse
@@ -330,7 +331,8 @@ class McHarborClient:
             params={"env": env_id, "days": days, "limit": limit},
         )
         rows = data.get("containers") if isinstance(data, dict) else None
-        return [HealthRecord.from_api(d) for d in self._dicts(rows)]
+        observed = data.get("observedDays") if isinstance(data, dict) else None
+        return [HealthRecord.from_api(d, _float(observed)) for d in self._dicts(rows)]
 
     # ---- backups and maintenance ---------------------------------------
 

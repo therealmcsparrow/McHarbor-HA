@@ -192,6 +192,27 @@ _RULES: tuple[_Rule, ...] = (
         source="button.py: EnvironmentContainersButton",
         keys=("start_all_containers", "stop_all_containers", "restart_all_containers"),
     ),
+    _Rule(
+        _ENV,
+        "backups",
+        1,
+        source="sensor.py: FailedBackupsSensor",
+        keys=("failed_backups",),
+    ),
+    _Rule(
+        _ENV,
+        "maintenance",
+        1,
+        source="binary_sensor.py: MaintenanceSensor",
+        keys=("maintenance",),
+    ),
+    _Rule(
+        _ENV,
+        "maintenance",
+        1,
+        source="calendar.py: MaintenanceCalendar",
+        keys=("maintenance_calendar",),
+    ),
     # Stack.
     _Rule(_STACK, None, 1, source="sensor.py: StackStatusSensor", keys=("status",)),
     _Rule(
@@ -220,6 +241,22 @@ _RULES: tuple[_Rule, ...] = (
         ("running", "restart"),
     ),
     _Rule(_CONTAINER, "updates", 1, "open", "update.py: ContainerUpdate", ("update",)),
+    _Rule(
+        _CONTAINER,
+        "health",
+        2,
+        source="sensor.py: ContainerHealthSensor, ContainerUptimeSensor",
+        keys=("health", "uptime"),
+    ),
+    # Created only for a container that has a backup run, which `estimate` cannot know: it
+    # counts every followed container, so with backups on it is an upper bound.
+    _Rule(
+        _CONTAINER,
+        "backups",
+        1,
+        source="sensor.py: LastBackupSensor (only containers with a run)",
+        keys=("last_backup",),
+    ),
 )
 
 

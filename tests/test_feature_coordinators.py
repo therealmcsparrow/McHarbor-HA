@@ -126,12 +126,17 @@ async def test_polling_follows_listeners(hass, freezer):
     client = _client()
     entry = await _setup(hass, client)
     data = entry.runtime_data
+    # The failed-backups sensor listens, so the coordinator polls (spec 4.5).
+    client.get_backup_runs.reset_mock()
+    await _tick(hass, freezer, 601)
+    assert client.get_backup_runs.await_count == 1
+    # With every listener gone (the entry unloaded) it stops polling.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not data.backups["1"]._listeners
     client.get_backup_runs.reset_mock()
     await _tick(hass, freezer, 601)
     client.get_backup_runs.assert_not_called()
-    data.backups["1"].async_add_listener(lambda: None)
-    await _tick(hass, freezer, 601)
-    assert client.get_backup_runs.await_count == 1
 
 
 @pytest.mark.parametrize("feature", ["health", "backups", "maintenance"])

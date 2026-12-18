@@ -58,7 +58,18 @@
   },
   "entity": {
     "binary_sensor": {
-      "connected": { "name": "Connected" }
+      "connected": { "name": "Connected" },
+      "maintenance": {
+        "name": "Maintenance",
+        "state_attributes": {
+          "reason": { "name": "Reason" },
+          "until": { "name": "Until" },
+          "source": { "name": "Source" }
+        }
+      }
+    },
+    "calendar": {
+      "maintenance_calendar": { "name": "Maintenance" }
     },
     "button": {
       "restart": { "name": "Restart" },
@@ -127,7 +138,35 @@
         }
       },
       "cpu": { "name": "CPU" },
-      "memory": { "name": "Memory" }
+      "memory": { "name": "Memory" },
+      "health": {
+        "name": "Health",
+        "state": {
+          "healthy": "Healthy",
+          "unhealthy": "Unhealthy",
+          "starting": "Starting",
+          "none": "No health check"
+        }
+      },
+      "uptime": {
+        "name": "Uptime",
+        "state_attributes": {
+          "outages": { "name": "Outages" },
+          "downtime_minutes": { "name": "Downtime minutes" },
+          "last_failure_at": { "name": "Last failure" },
+          "observed_days": { "name": "Observed days" }
+        }
+      },
+      "last_backup": {
+        "name": "Last backup",
+        "state_attributes": {
+          "status": { "name": "Last run status" },
+          "plan": { "name": "Plan" },
+          "size": { "name": "Size" },
+          "error": { "name": "Error" }
+        }
+      },
+      "failed_backups": { "name": "Failed backups" }
     },
     "switch": {
       "running": { "name": "Running" }

@@ -429,9 +429,11 @@ class HealthRecord:
     last_failure_at: datetime | None
     current_state: str | None
     current_health: str | None
+    # Days the server had samples for, from the response around the rows (same for all).
+    observed_days: float | None = None
 
     @classmethod
-    def from_api(cls, d: dict) -> HealthRecord:
+    def from_api(cls, d: dict, observed_days: float | None = None) -> HealthRecord:
         return cls(
             container_id=str(d.get("containerId", "")),
             container_name=str(d.get("containerName", "")),
@@ -445,6 +447,7 @@ class HealthRecord:
             last_failure_at=_dt(d.get("lastFailureAt")),
             current_state=_opt_str(d.get("currentState")),
             current_health=_opt_str(d.get("currentHealth")),
+            observed_days=observed_days,
         )
 
 

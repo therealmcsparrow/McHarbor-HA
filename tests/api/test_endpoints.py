@@ -431,6 +431,7 @@ async def test_get_health_summary(client, mch_state):
     out = await client.get_health_summary("e 1")
     assert [r.container_name for r in out] == ["plex", "db"]
     assert isinstance(out[0], HealthRecord)
+    assert [r.observed_days for r in out] == [5, 5]  # from the response, not the rows
     assert last(mch_state).query == {"env": "e 1", "days": "7", "limit": "500"}
 
 

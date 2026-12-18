@@ -20,8 +20,10 @@ from custom_components.mcharbor.features import OPTION_FEATURES, entity_features
 from custom_components.mcharbor.filters import Selection, estimate
 from tests._setup import (
     IID,
+    backup_run,
     container,
     env,
+    health_record,
     make_client,
     make_entry,
     patched,
@@ -140,7 +142,7 @@ FULL = Permissions(
     permissions=frozenset(
         {"environments.view", "containers.view", "stacks.view", "events.view", "host.view",
          "updates.view", "stacks.manage", "containers.manage", "account.self.manage",
-         "alerts.view"}
+         "alerts.view", "backups.view"}
     ),
     wildcard=False,
 )
@@ -190,14 +192,43 @@ MAIN_ENTITIES = frozenset(
 )
 
 
+# Entities of the features that are new in this release. Health and maintenance read what
+# a key already holds, and backups needs only backups.view, so all three are on by default
+# (spec 4.2) and a default install gains these on top of MAIN_ENTITIES.
+HEALTH_ENTITIES = frozenset(
+    {
+        f"sensor|inst-1_1_container_{name}_{key}"
+        for name in ("plex", "standalone")
+        for key in ("health", "uptime")
+    }
+)
+BACKUP_ENTITIES = frozenset(
+    {
+        "sensor|inst-1_1_failed_backups",
+        "sensor|inst-1_1_container_plex_last_backup",
+        "sensor|inst-1_1_container_standalone_last_backup",
+    }
+)
+MAINTENANCE_ENTITIES = frozenset(
+    {"binary_sensor|inst-1_1_maintenance", "calendar|inst-1_1_maintenance_calendar"}
+)
+ADDED_BY_DEFAULT = HEALTH_ENTITIES | BACKUP_ENTITIES | MAINTENANCE_ENTITIES
+DEFAULT_ENTITIES = MAIN_ENTITIES | ADDED_BY_DEFAULT
+
+
 def _managed(name="media", env_id="1"):
     return replace(stack(name), environment_id=env_id, type="managed")
 
 
 def _full_client(stacks=None, containers=None):
-    return make_client(
+    client = make_client(
         stacks=stacks if stacks is not None else [_managed()], containers=containers
     )
+    # Every container has a health record and one successful backup run.
+    listed = client.get_containers.return_value
+    client.get_health_summary.return_value = [health_record(c.id, c.name) for c in listed]
+    client.get_backup_runs.return_value = [backup_run(c.id, f"run-{c.name}") for c in listed]
+    return client
 
 
 def _entities(hass, entry):
@@ -224,11 +255,24 @@ def _features(**states):
 async def _setup_full(hass, client=None, **options):
     entry = make_entry(**options)
     await setup(hass, entry, client or _full_client(), validation=result(perms=FULL))
+    # The first readings of the feature coordinators run in the background.
+    await hass.async_block_till_done(wait_background_tasks=True)
     return entry
 
 
 async def test_default_options_same_entities_as_before(hass):
     entry = await _setup_full(hass)
+    entities = _entities(hass, entry)
+    # Every entity of the previous release is still there, with the same unique id ...
+    assert MAIN_ENTITIES <= entities
+    # ... and the only additions are those of the new default-on features.
+    assert entities == DEFAULT_ENTITIES
+
+
+async def test_new_features_off_gives_exactly_the_previous_entities(hass):
+    entry = await _setup_full(
+        hass, **_features(health=False, backups=False, maintenance=False)
+    )
     assert _entities(hass, entry) == MAIN_ENTITIES
 
 
@@ -238,7 +282,7 @@ async def test_feature_off_removes_controls(hass):
     assert "switch" not in kinds
     assert "button" not in kinds  # restart buttons and the bulk buttons
     assert _entities(hass, entry) == {
-        e for e in MAIN_ENTITIES if e.split("|")[0] not in ("switch", "button")
+        e for e in DEFAULT_ENTITIES if e.split("|")[0] not in ("switch", "button")
     }
 
 
@@ -356,6 +400,24 @@ def _estimate_all(entry):
     ).entities
 
 
+@pytest.mark.parametrize(
+    "off",
+    [(), ("health",), ("backups",), ("maintenance",), ("health", "backups", "maintenance")],
+    ids=lambda off: "+".join(off) or "all_on",
+)
+@pytest.mark.parametrize("selection", [{}, {CONF_STACKS: ["media"]}], ids=["all", "one_stack"])
+async def test_estimate_matches_setup(hass, off, selection):
+    entry = await _setup_full(
+        hass,
+        _two_stack_client(),
+        **selection,
+        **_features(**{feature: False for feature in off}),
+    )
+    counts = _estimate(entry)
+    assert counts.entities == len(_entities(hass, entry))
+    assert counts.devices == len(_device_ids(hass, entry)) - 1
+
+
 async def test_estimate_matches_setup_with_controls_off(hass):
     entry = await _setup_full(hass, _two_stack_client(), **_features(container_control=False))
     assert _estimate(entry).entities == len(_entities(hass, entry))
@@ -373,12 +435,12 @@ HOST_SENSORS = {
 
 async def test_host_feature_off_removes_host_sensors(hass):
     entry = await _setup_full(hass, **_features(host=False))
-    assert _entities(hass, entry) == MAIN_ENTITIES - HOST_SENSORS
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - HOST_SENSORS
 
 
 async def test_alerts_feature_off_removes_firing_alerts_sensor(hass):
     entry = await _setup_full(hass, **_features(alerts=False))
-    assert _entities(hass, entry) == MAIN_ENTITIES - {"sensor|inst-1_1_firing_alerts"}
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - {"sensor|inst-1_1_firing_alerts"}
 
 
 CONTAINER_CONTROLS = {
@@ -394,7 +456,7 @@ async def _reload_features(hass, entry, client, **states):
     )
     with patched(client, validation=result(perms=FULL)):
         await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
 
 
 @pytest.mark.parametrize(
@@ -408,21 +470,34 @@ async def _reload_features(hass, entry, client, **states):
         ("updates", {e for e in MAIN_ENTITIES if e.startswith("update|")}),
         ("host", HOST_SENSORS),
         ("alerts", {"sensor|inst-1_1_firing_alerts"}),
+        ("health", HEALTH_ENTITIES),
+        ("backups", BACKUP_ENTITIES),
+        ("maintenance", MAINTENANCE_ENTITIES),
     ],
 )
 async def test_feature_switched_off_removes_existing_entities(hass, feature, removed):
     client = _full_client()
     entry = await _setup_full(hass, client)
-    assert _entities(hass, entry) == MAIN_ENTITIES  # an existing install with defaults
+    assert _entities(hass, entry) == DEFAULT_ENTITIES  # an install with defaults
 
     await _reload_features(hass, entry, client, **{feature: False})
 
     assert entry.state is ConfigEntryState.LOADED
     assert removed
-    assert _entities(hass, entry) == MAIN_ENTITIES - removed
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - removed
     # Switching it on again brings them back.
     await _reload_features(hass, entry, client, **{feature: True})
-    assert _entities(hass, entry) == MAIN_ENTITIES
+    assert _entities(hass, entry) == DEFAULT_ENTITIES
+
+
+async def test_backups_permission_lost_removes_backup_entities(hass):
+    client = _full_client()
+    entry = await _setup_full(hass, client)
+    no_backups = replace(FULL, permissions=FULL.permissions - {"backups.view"})
+    with patched(client, validation=result(perms=no_backups)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - BACKUP_ENTITIES
 
 
 async def test_read_only_key_removes_existing_controls_on_reload(hass):
