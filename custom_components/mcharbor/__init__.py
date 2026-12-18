@@ -19,6 +19,7 @@ from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker, async_remove_approval_store
+from .approvals_feed import ApprovalsCoordinator
 from .backups import BackupsCoordinator
 from .cleanup import (
     GoneDeviceRemover,
@@ -95,6 +96,9 @@ class McHarborData:
     # Only for environments where the key may read the host (host.view).
     hosts: dict[str, HostCoordinator] = field(default_factory=dict)
     alerts: AlertsCoordinator | None = None
+    # Every pending approval of the instance, for the event entity; only while the
+    # `approvals` feature is on. (`approvals` below follows HA's own held actions.)
+    approvals_feed: ApprovalsCoordinator | None = None
     # Created only for environments where the feature is on for this key.
     health: dict[str, HealthCoordinator] = field(default_factory=dict)
     backups: dict[str, BackupsCoordinator] = field(default_factory=dict)
@@ -287,8 +291,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         data.alerts = AlertsCoordinator(
             hass, entry, client, {e: i.name or e for e, i in data.environment_info.items()}
         )
+    # One per instance, judged with the key's permissions as a whole; none while the
+    # feature is off or the key cannot read approvals.
+    if feature_state("approvals", result.permissions, entry.options).on:
+        data.approvals_feed = ApprovalsCoordinator(
+            hass, client, entry, {e: i.name or e for e, i in data.environment_info.items()}
+        )
     _create_feature_coordinators(hass, entry, data, result.permissions)
-    data.approvals = ApprovalTracker(hass, entry, client, data)
+    data.approvals =ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
     try:
@@ -296,6 +306,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             # Polling only runs while something listens; events and notifications must
             # not depend on the optional sensor being enabled. Dropped on shutdown.
             entry.async_on_unload(data.alerts.async_add_listener(lambda: None))
+        if data.approvals_feed is not None:
+            # Same for approvals: the event entity does not listen as a coordinator entity.
+            entry.async_on_unload(data.approvals_feed.async_add_listener(lambda: None))
         for env_id, coordinator in coordinators.items():
             try:
                 await coordinator.async_config_entry_first_refresh()
@@ -352,6 +365,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             entry.async_create_background_task(
                 hass, data.maintenance.async_refresh(), f"{DOMAIN}_maintenance_first_refresh"
             )
+        if data.approvals_feed is not None:
+            entry.async_create_background_task(
+                hass, data.approvals_feed.async_refresh(), f"{DOMAIN}_approvals_first_refresh"
+            )
         # In the background: a slow McHarbor must not hold up setup.
         entry.async_create_background_task(
             hass, data.approvals.resume(), f"{DOMAIN}_resume_approvals"
@@ -384,7 +401,9 @@ async def _async_cleanup(data: McHarborData) -> None:
     coordinators = [*data.updates.values(), *data.hosts.values(), *data.environments.values()]
     if data.alerts is not None:
         coordinators.append(data.alerts)
-    coordinators += [*data.health.values(), *data.backups.values()]
+    if data.approvals_feed is not None:
+        coordinators.append(data.approvals_feed)
+    coordinators +=[*data.health.values(), *data.backups.values()]
     if data.maintenance is not None:
         coordinators.append(data.maintenance)
     for coordinator in coordinators:

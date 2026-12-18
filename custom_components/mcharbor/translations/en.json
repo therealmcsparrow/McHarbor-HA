@@ -83,6 +83,27 @@
           "message": { "name": "Message" },
           "can_acknowledge": { "name": "Can acknowledge" }
         }
+      },
+      "approvals": {
+        "name": "Approvals",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "requested": "Requested",
+              "approved": "Approved",
+              "denied": "Denied",
+              "expired": "Expired",
+              "cancelled": "Cancelled",
+              "executed": "Executed"
+            }
+          },
+          "approval": { "name": "Approval" },
+          "category": { "name": "Category" },
+          "resource": { "name": "Resource" },
+          "requester": { "name": "Requester" },
+          "environment": { "name": "Environment" },
+          "expires_at": { "name": "Expires at" }
+        }
       }
     },
     "button": {

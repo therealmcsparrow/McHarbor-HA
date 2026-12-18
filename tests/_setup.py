@@ -102,6 +102,7 @@ def make_client(envs=None, containers=None, stacks=None) -> AsyncMock:
     )
     client.get_stacks.return_value = stacks if stacks is not None else [stack()]
     client.get_my_approvals.return_value = []
+    client.get_approvals.return_value = []
     client.get_health_summary.return_value = []
     client.get_backup_runs.return_value = []
     client.get_maintenance.return_value = []

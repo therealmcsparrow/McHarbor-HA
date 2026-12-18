@@ -130,9 +130,10 @@ class Counts:
 #   open       only objects that are not protected (switch and button factories skip them)
 #   managed    only unprotected stacks of type "managed" (update.py skips the others)
 
-_ENV, _STACK, _CONTAINER = "environment", "stack", "container"
+_ENV, _STACK, _CONTAINER, _INSTANCE = "environment", "stack", "container", "instance"
 # The device kinds, for `gated_feature`.
 DEVICE_ENVIRONMENT, DEVICE_STACK, DEVICE_CONTAINER = _ENV, _STACK, _CONTAINER
+DEVICE_INSTANCE = _INSTANCE
 
 
 @dataclass(frozen=True)
@@ -214,6 +215,8 @@ _RULES: tuple[_Rule, ...] = (
         source="calendar.py: MaintenanceCalendar",
         keys=("maintenance_calendar",),
     ),
+    # Instance (one device per config entry; counted once, never filtered).
+    _Rule(_INSTANCE, "approvals", 1, source="event.py: ApprovalsEvent", keys=("approvals",)),
     # Stack.
     _Rule(_STACK, None, 1, source="sensor.py: StackStatusSensor", keys=("status",)),
     _Rule(
@@ -296,7 +299,9 @@ def estimate(
     can act (a read-only degrade creates no switches and buttons). Unknown keys add nothing.
     Entities that are disabled by default still count: they exist in the registry.
     """
-    devices = entities = 0
+    devices = 0
+    # The instance device is not counted in `devices`, but its entities are, once.
+    entities = _count(_INSTANCE, enabled_features, protected=False, managed=False)
     for snapshot in env_data:
         if snapshot is None:
             continue

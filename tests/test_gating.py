@@ -142,7 +142,7 @@ FULL = Permissions(
     permissions=frozenset(
         {"environments.view", "containers.view", "stacks.view", "events.view", "host.view",
          "updates.view", "stacks.manage", "containers.manage", "account.self.manage",
-         "alerts.view", "backups.view"}
+         "alerts.view", "backups.view", "approvals.view"}
     ),
     wildcard=False,
 )
@@ -213,8 +213,14 @@ MAINTENANCE_ENTITIES = frozenset(
     {"binary_sensor|inst-1_1_maintenance", "calendar|inst-1_1_maintenance_calendar"}
 )
 ALERT_EVENT_ENTITIES = frozenset({"event|inst-1_1_alerts"})
+# One per instance, on the instance device (approvals are global).
+APPROVAL_EVENT_ENTITIES = frozenset({"event|inst-1_approvals"})
 ADDED_BY_DEFAULT = (
-    HEALTH_ENTITIES | BACKUP_ENTITIES | MAINTENANCE_ENTITIES | ALERT_EVENT_ENTITIES
+    HEALTH_ENTITIES
+    | BACKUP_ENTITIES
+    | MAINTENANCE_ENTITIES
+    | ALERT_EVENT_ENTITIES
+    | APPROVAL_EVENT_ENTITIES
 )
 DEFAULT_ENTITIES = MAIN_ENTITIES | ADDED_BY_DEFAULT
 
@@ -276,8 +282,10 @@ async def test_new_features_off_gives_exactly_the_previous_entities(hass):
     entry = await _setup_full(
         hass, **_features(health=False, backups=False, maintenance=False)
     )
-    # The alerts event entity belongs to the (default-on) alerts feature, not the three above.
-    assert _entities(hass, entry) == MAIN_ENTITIES | ALERT_EVENT_ENTITIES
+    # The event entities belong to the (default-on) alerts and approvals features.
+    assert _entities(hass, entry) == (
+        MAIN_ENTITIES | ALERT_EVENT_ENTITIES | APPROVAL_EVENT_ENTITIES
+    )
 
 
 async def test_feature_off_removes_controls(hass):
@@ -412,7 +420,8 @@ def _estimate_all(entry):
         ("backups",),
         ("maintenance",),
         ("alerts",),
-        ("health", "backups", "maintenance", "alerts"),
+        ("approvals",),
+        ("health", "backups", "maintenance", "alerts", "approvals"),
     ],
     ids=lambda off: "+".join(off) or "all_on",
 )
@@ -483,6 +492,7 @@ async def _reload_features(hass, entry, client, **states):
         ("updates", {e for e in MAIN_ENTITIES if e.startswith("update|")}),
         ("host", HOST_SENSORS),
         ("alerts", {"sensor|inst-1_1_firing_alerts"} | ALERT_EVENT_ENTITIES),
+        ("approvals", APPROVAL_EVENT_ENTITIES),
         ("health", HEALTH_ENTITIES),
         ("backups", BACKUP_ENTITIES),
         ("maintenance", MAINTENANCE_ENTITIES),
@@ -511,6 +521,17 @@ async def test_backups_permission_lost_removes_backup_entities(hass):
         await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
     assert _entities(hass, entry) == DEFAULT_ENTITIES - BACKUP_ENTITIES
+
+
+async def test_approvals_permission_lost_removes_approvals_event(hass):
+    client = _full_client()
+    entry = await _setup_full(hass, client)
+    no_approvals = replace(FULL, permissions=FULL.permissions - {"approvals.view"})
+    with patched(client, validation=result(perms=no_approvals)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - APPROVAL_EVENT_ENTITIES
+    assert entry.runtime_data.approvals_feed is None
 
 
 async def test_read_only_key_removes_existing_controls_on_reload(hass):

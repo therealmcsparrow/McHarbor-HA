@@ -18,6 +18,7 @@ from .features import entity_features, scoped_permissions
 from .filters import (
     DEVICE_CONTAINER,
     DEVICE_ENVIRONMENT,
+    DEVICE_INSTANCE,
     DEVICE_STACK,
     Selection,
     follows_container,
@@ -127,6 +128,8 @@ def _device_kind(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str, 
     for domain, identifier in device.identifiers:
         if domain != DOMAIN:
             continue
+        if identifier == data.instance_id:
+            return DEVICE_INSTANCE, identifier, None
         for env_id in data.environments:
             if identifier == f"{data.instance_id}_{env_id}":
                 return DEVICE_ENVIRONMENT, identifier, env_id
@@ -155,6 +158,8 @@ def remove_disabled_feature_entities(
     if not enabled:
         return
     anywhere = frozenset().union(*enabled.values())
+    # The instance device's entities (approvals) are judged by the key as a whole.
+    instance = entity_features(data.permissions, entry.options)
     for entity in er.async_entries_for_config_entry(entities, entry.entry_id):
         device = devices.async_get(entity.device_id) if entity.device_id else None
         kind = _device_kind(data, device) if device is not None else None
@@ -167,7 +172,11 @@ def remove_disabled_feature_entities(
         feature = gated_feature(device_kind, entity.unique_id.removeprefix(prefix))
         if feature is None:
             continue
-        if feature not in (anywhere if env_id is None else enabled[env_id]):
+        if device_kind == DEVICE_INSTANCE:
+            allowed = instance
+        else:
+            allowed = anywhere if env_id is None else enabled[env_id]
+        if feature not in allowed:
             entities.async_remove(entity.entity_id)
 
 

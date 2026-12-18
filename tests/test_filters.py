@@ -12,6 +12,7 @@ from custom_components.mcharbor.filters import (
     _RULES,
     DEVICE_CONTAINER,
     DEVICE_ENVIRONMENT,
+    DEVICE_INSTANCE,
     DEVICE_STACK,
     Counts,
     Selection,
@@ -56,6 +57,9 @@ def test_gated_feature_maps_unique_id_keys():
     assert gated_feature(DEVICE_ENVIRONMENT, "last_boot") == "host"
     assert gated_feature(DEVICE_ENVIRONMENT, "firing_alerts") == "alerts"
     assert gated_feature(DEVICE_ENVIRONMENT, "stop_all_containers") == "container_control"
+    assert gated_feature(DEVICE_ENVIRONMENT, "alerts") == "alerts"
+    assert gated_feature(DEVICE_INSTANCE, "approvals") == "approvals"
+    assert gated_feature(DEVICE_INSTANCE, "something_else") is None
     # Always created, or not ours: never gated.
     assert gated_feature(DEVICE_ENVIRONMENT, "connected") is None
     assert gated_feature(DEVICE_CONTAINER, "cpu") is None
@@ -140,7 +144,9 @@ def test_from_options_ignores_malformed():
 # Fixture: one environment; stack "media" (managed, unprotected) with container "plex";
 # container "mcharbor" is protected and in no stack.
 CORE = frozenset()
-EVERYTHING = frozenset({"host", "alerts", "updates", "stack_control", "container_control"})
+EVERYTHING = frozenset(
+    {"host", "alerts", "approvals", "updates", "stack_control", "container_control"}
+)
 
 
 def test_estimate_matches_fixture():
@@ -149,8 +155,8 @@ def test_estimate_matches_fixture():
     assert estimate([snap], ALL, CORE) == Counts(devices=4, entities=6 + 1 + 3 + 3)
     # All features: env +11 host +2 alerts (sensor, event) +3 bulk buttons; stack +switch
     # +button +update; plex +switch +button +update; mcharbor is protected (no
-    # switch/button/update).
-    assert estimate([snap], ALL, EVERYTHING) == Counts(devices=4, entities=22 + 4 + 6 + 3)
+    # switch/button/update). The approvals event is one per instance: +1 once.
+    assert estimate([snap], ALL, EVERYTHING) == Counts(devices=4, entities=22 + 4 + 6 + 3 + 1)
 
 
 def test_estimate_per_feature():
@@ -161,8 +167,9 @@ def test_estimate_per_feature():
     assert estimate([snap], ALL, {"updates"}).entities == base + 2
     assert estimate([snap], ALL, {"stack_control"}).entities == base + 2
     assert estimate([snap], ALL, {"container_control"}).entities == base + 3 + 2
+    assert estimate([snap], ALL, {"approvals"}).entities == base + 1
     # Unknown feature keys add nothing.
-    assert estimate([snap], ALL, {"approvals"}).entities == base
+    assert estimate([snap], ALL, {"no_such_feature"}).entities == base
 
 
 def test_estimate_discovered_stack_has_no_update_entity():
@@ -179,7 +186,7 @@ def test_estimate_applies_selection_to_stacks_and_containers_only():
     # plex followed, and with it its stack; mcharbor and nothing else dropped; env stays.
     assert estimate([snap], sel, CORE) == Counts(devices=3, entities=6 + 1 + 3)
     none = _sel(stacks={"nothing"})
-    assert estimate([snap], none, EVERYTHING) == Counts(devices=1, entities=22)
+    assert estimate([snap], none, EVERYTHING) == Counts(devices=1, entities=22 + 1)
 
 
 def test_estimate_stack_selected_by_name_without_container_match():
@@ -194,3 +201,9 @@ def test_estimate_sums_environments_and_skips_missing_data():
     one = estimate([snap], ALL, CORE)
     two = estimate([snap, None, snap], ALL, CORE)
     assert two == Counts(devices=one.devices * 2, entities=one.entities * 2)
+    # The instance's own entities are counted once, however many environments there are.
+    with_approvals = {"approvals"}
+    assert (
+        estimate([snap, snap], ALL, with_approvals).entities
+        == estimate([snap], ALL, with_approvals).entities * 2 - 1
+    )

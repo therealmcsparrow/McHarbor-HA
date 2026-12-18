@@ -8,7 +8,8 @@
       "maintenance_calendar": { "default": "mdi:calendar-wrench" }
     },
     "event": {
-      "alerts": { "default": "mdi:bell-alert-outline" }
+      "alerts": { "default": "mdi:bell-alert-outline" },
+      "approvals": { "default": "mdi:clipboard-check-outline" }
     },
     "button": {
       "restart": { "default": "mdi:restart" },
