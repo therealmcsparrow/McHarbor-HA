@@ -22,21 +22,36 @@ from custom_components.mcharbor.api.errors import (
 )
 from custom_components.mcharbor.api.models import AlertEvent
 from custom_components.mcharbor.const import (
+    ASSIST_HIDE_CONTROLS,
     CONF_API_KEY,
+    CONF_APPROVAL_IDENTITY,
+    CONF_APPROVER_TARGETS,
+    CONF_ASSIST,
+    CONF_CONTAINERS,
     CONF_ENVIRONMENTS,
+    CONF_FEATURES,
+    CONF_LABELS,
+    CONF_NOTIFY_TARGETS,
+    CONF_PHONE_MAP,
+    CONF_STACKS,
+    CONF_UNLOCK_APPROVE,
+    CONF_UNLOCK_INSTALL,
     CONF_URL,
     CONF_VERIFY_SSL,
     DOMAIN,
+    IDENTITY_PHONE_MAP,
 )
 from custom_components.mcharbor.diagnostics import (
     REDACTED,
     async_get_config_entry_diagnostics,
     redact_strings,
 )
+from custom_components.mcharbor.features import FEATURES
 from custom_components.mcharbor.live import EventListener
 from tests._setup import IID, NARROW, make_client, result, setup
 from tests.test_approvals import MANAGE, _approval, _hold
 from tests.test_live import BLOCK, CONNECTED, Harness
+from tests.test_services import PERMS as SERVICE_PERMS
 
 KEY = "mch_secret"
 PERMS = replace(MANAGE, permissions=MANAGE.permissions | {"alerts.view"})
@@ -224,6 +239,103 @@ async def test_diagnostics_shows_counts_and_flags_only(hass):
     for private in ("plex", "media", "standalone", "Local", "mcharbor.homelab.example", IID):
         assert private not in text
     assert "title" not in diag["entry"]
+
+
+async def test_diagnostics_feature_states_redacted(hass):
+    """The states and settings of this release are in diagnostics; people and secrets are not."""
+    person = "carlo.hermus"
+    phone = "notify.mobile_app_carlos_iphone"
+    phone_entry = "01JABCPHONEENTRYID"
+    entry = _entry(
+        extra_options={
+            CONF_FEATURES: {
+                "approve": True,
+                "alert_ack": True,
+                "notify_approvals": True,
+                "notify_alerts": True,
+            },
+            CONF_NOTIFY_TARGETS: [phone, "notify.mobile_app_kitchen_tablet"],
+            CONF_APPROVER_TARGETS: [phone],
+            CONF_PHONE_MAP: {phone_entry: person},
+            CONF_APPROVAL_IDENTITY: IDENTITY_PHONE_MAP,
+            CONF_UNLOCK_APPROVE: False,
+            CONF_UNLOCK_INSTALL: True,
+            CONF_ASSIST: ASSIST_HIDE_CONTROLS,
+            CONF_STACKS: ["media"],
+            CONF_CONTAINERS: ["plex"],
+            CONF_LABELS: ["owner=carlo"],
+        }
+    )
+    client = make_client()
+    client.get_firing_alerts.return_value = []
+    diag = await _diag(hass, entry, client, perms=SERVICE_PERMS)
+
+    # The token store is never dumped: a minted token is not in the output, only a count.
+    token = entry.runtime_data.notify.tokens.mint(
+        "APPROVE",
+        entry.entry_id,
+        "appr-1",
+        "mcharbor_approval_appr-1",
+        frozenset({"user-1"}),
+        dt_util.utcnow() + timedelta(hours=1),
+        device=phone,
+        label="media",
+        phone_entry_id=phone_entry,
+    )
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+
+    mch = diag["mcharbor"]
+    assert set(mch["features"]) == {f.key for f in FEATURES}
+    assert mch["features"]["core"] == "on"
+    assert mch["features"]["approve"] == "on"
+    assert mch["features"]["alert_ack"] == "on"
+    assert mch["features"]["notify_approvals"] == "on"
+    assert mch["features"]["notify_alerts"] == "on"
+    assert mch["features"]["notify_updates"] == "off_by_user"
+    assert mch["features"]["backups"] == "missing"
+    assert mch["settings"] == {
+        "kind": "service",
+        "approval_identity": "phone_map",
+        "on_behalf_supported": True,
+        "assist": "hide_controls",
+        "unlock_approve": False,
+        "unlock_install": True,
+        "notify_targets": 2,
+        "approver_targets": 1,
+        "phone_map": 1,
+        "open_buttons": 1,
+    }
+    options = diag["entry"]["options"]
+    assert options[CONF_APPROVAL_IDENTITY] == "phone_map"
+    assert options[CONF_ASSIST] == "hide_controls"
+    assert options[CONF_UNLOCK_APPROVE] is False
+    assert options[CONF_FEATURES]["approve"] is True
+    for key in (
+        CONF_API_KEY,
+        CONF_PHONE_MAP,
+        CONF_NOTIFY_TARGETS,
+        CONF_APPROVER_TARGETS,
+        CONF_STACKS,
+        CONF_CONTAINERS,
+        CONF_LABELS,
+    ):
+        assert diag["entry"]["data"].get(key, options.get(key)) == REDACTED, key
+
+    text = json.dumps(diag)
+    for private in (
+        KEY,
+        token,
+        "MCHARBOR_",
+        person,
+        phone,
+        "carlos_iphone",
+        "kitchen_tablet",
+        phone_entry,
+        "owner=carlo",
+        "plex",
+        "media",
+    ):
+        assert private not in text, private
 
 
 async def test_diagnostics_without_alerts_permission(hass):
