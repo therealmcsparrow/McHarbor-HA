@@ -72,6 +72,14 @@ UPDATE_RETRY_INTERVAL = timedelta(minutes=10)
 ALERT_POLL_INTERVAL = timedelta(seconds=60)
 HOST_POLL_INTERVAL = timedelta(seconds=60)
 APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
+HEALTH_POLL_INTERVAL = timedelta(minutes=15)
+# Each backup read returns up to 1000 rows and runs recovery on the server.
+BACKUP_POLL_INTERVAL = timedelta(minutes=10)
+MAINTENANCE_POLL_INTERVAL = timedelta(seconds=60)
+MAINTENANCE_WINDOWS_INTERVAL = timedelta(minutes=15)
+# Days of history in the health summary, and the most rows asked for.
+HEALTH_DAYS = 7
+HEALTH_LIMIT = 500
 
 STACKS_REFETCH_DEBOUNCE = 2.0
 # Entities registering for update checks arrive in a burst; one check serves them all.

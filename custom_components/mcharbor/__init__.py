@@ -19,6 +19,7 @@ from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker, async_remove_approval_store
+from .backups import BackupsCoordinator
 from .cleanup import (
     GoneDeviceRemover,
     async_remove_gone_store,
@@ -53,8 +54,10 @@ from .const import (
 )
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
-from .features import feature_state, unused_permissions
+from .features import feature_state, scoped_permissions, unused_permissions
+from .insights import HealthCoordinator
 from .live import EventListener
+from .maintenance import MaintenanceCoordinator
 from .policy import ALLOWED_PERMISSIONS, Verdict
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,6 +93,10 @@ class McHarborData:
     # Only for environments where the key may read the host (host.view).
     hosts: dict[str, HostCoordinator] = field(default_factory=dict)
     alerts: AlertsCoordinator | None = None
+    # Created only for environments where the feature is on for this key.
+    health: dict[str, HealthCoordinator] = field(default_factory=dict)
+    backups: dict[str, BackupsCoordinator] = field(default_factory=dict)
+    maintenance: MaintenanceCoordinator | None = None
     tier: str | None = None
     verdict: Verdict = Verdict.OK
     # Built in async_setup_entry once this object exists (the tracker needs it).
@@ -191,6 +198,26 @@ def _refuse_commercial(hass: HomeAssistant, entry: ConfigEntry) -> None:
     )
 
 
+def _create_feature_coordinators(
+    hass: HomeAssistant, entry: ConfigEntry, data: McHarborData, perms: Permissions
+) -> None:
+    """Health, backups and maintenance: a coordinator only where the feature is ON.
+
+    Judged per environment with the permissions that hold there, as the platforms do.
+    """
+    maintained: list[str] = []
+    for env_id in data.environments:
+        scoped = scoped_permissions(perms, env_id)
+        if feature_state("health", scoped, entry.options).on:
+            data.health[env_id] = HealthCoordinator(hass, data.client, env_id, entry)
+        if feature_state("backups", scoped, entry.options).on:
+            data.backups[env_id] = BackupsCoordinator(hass, data.client, env_id, entry)
+        if feature_state("maintenance", scoped, entry.options).on:
+            maintained.append(env_id)
+    if maintained:
+        data.maintenance = MaintenanceCoordinator(hass, data.client, maintained, entry)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:
     """Set up McHarbor from a config entry."""
     url = entry.data[CONF_URL]
@@ -258,6 +285,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         data.alerts = AlertsCoordinator(
             hass, entry, client, {e: i.name or e for e, i in data.environment_info.items()}
         )
+    _create_feature_coordinators(hass, entry, data, result.permissions)
     data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
@@ -309,6 +337,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             entry.async_create_background_task(
                 hass, host.async_refresh(), f"{DOMAIN}_{env_id}_host_first_refresh"
             )
+        # First readings in the background; they poll on while an entity listens.
+        for env_id, health in data.health.items():
+            entry.async_create_background_task(
+                hass, health.async_refresh(), f"{DOMAIN}_{env_id}_health_first_refresh"
+            )
+        for env_id, backups in data.backups.items():
+            entry.async_create_background_task(
+                hass, backups.async_refresh(), f"{DOMAIN}_{env_id}_backups_first_refresh"
+            )
+        if data.maintenance is not None:
+            entry.async_create_background_task(
+                hass, data.maintenance.async_refresh(), f"{DOMAIN}_maintenance_first_refresh"
+            )
         # In the background: a slow McHarbor must not hold up setup.
         entry.async_create_background_task(
             hass, data.approvals.resume(), f"{DOMAIN}_resume_approvals"
@@ -341,6 +382,9 @@ async def _async_cleanup(data: McHarborData) -> None:
     coordinators = [*data.updates.values(), *data.hosts.values(), *data.environments.values()]
     if data.alerts is not None:
         coordinators.append(data.alerts)
+    coordinators += [*data.health.values(), *data.backups.values()]
+    if data.maintenance is not None:
+        coordinators.append(data.maintenance)
     for coordinator in coordinators:
         try:
             await coordinator.async_shutdown()
