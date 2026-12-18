@@ -182,6 +182,7 @@
         "title": "Features (2 of 3)",
         "description": "Your selection: {devices} devices, about {entities} entities.\n\n{status}\n\nSwitch features on or off below. A feature that the API key or McHarbor cannot support has no switch. Close this dialog to discard your changes.",
         "data": {
+          "feature_core": "Containers, stacks and events",
           "feature_host": "Host sensors",
           "feature_updates": "Update entities",
           "feature_stack_control": "Stack switches and buttons",
@@ -235,6 +236,7 @@
       "no_environments_selected": "Select at least one environment.",
       "invalid_label": "Write each label as key=value.",
       "invalid_phone_map": "Write each entry as notify.mobile_app_name=McHarbor user.",
+      "duplicate_phone_map": "Each phone may appear only once in the phone map.",
       "phone_map_required": "Phone map and On behalf need a McHarbor user for every approver target.",
       "approvers_not_in_targets": "Every approver target must also be a notify target.",
       "on_behalf_unsupported": "This McHarbor cannot decide on behalf of a user."
@@ -246,6 +248,17 @@
         "follow": "Follow Home Assistant",
         "hide_controls": "Hide controls from voice and AI",
         "hide_all": "Hide everything"
+      }
+    },
+    "feature_status": {
+      "options": {
+        "on": "On",
+        "off": "Off",
+        "on_read_only": "On, read-only: needs {permissions} to act",
+        "waits_for_targets": "On, but waits for notify targets (set them in the next step)",
+        "missing": "Unavailable: needs {permissions}",
+        "needs_service_account": "Unavailable: needs a service-account key",
+        "needs_newer_mcharbor": "Unavailable: needs a newer McHarbor"
       }
     },
     "approval_identity": {

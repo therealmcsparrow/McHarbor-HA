@@ -9,11 +9,16 @@ from types import SimpleNamespace
 from custom_components.mcharbor.api.models import Container, Stack
 from custom_components.mcharbor.const import CONF_CONTAINERS, CONF_LABELS, CONF_STACKS
 from custom_components.mcharbor.filters import (
+    _RULES,
+    DEVICE_CONTAINER,
+    DEVICE_ENVIRONMENT,
+    DEVICE_STACK,
     Counts,
     Selection,
     estimate,
     follows,
     follows_stack,
+    gated_feature,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -32,6 +37,29 @@ def _fixture_env():
     return SimpleNamespace(
         containers={c.name: c for c in containers}, stacks={s.name: s for s in stacks}
     )
+
+
+def test_rule_keys_match_entity_counts_and_are_unique():
+    seen: set[tuple[str, str]] = set()
+    for rule in _RULES:
+        assert len(rule.keys) == rule.entities, rule
+        for key in rule.keys:
+            assert (rule.device, key) not in seen, key
+            seen.add((rule.device, key))
+
+
+def test_gated_feature_maps_unique_id_keys():
+    assert gated_feature(DEVICE_STACK, "running") == "stack_control"
+    assert gated_feature(DEVICE_CONTAINER, "running") == "container_control"
+    assert gated_feature(DEVICE_CONTAINER, "update") == "updates"
+    assert gated_feature(DEVICE_ENVIRONMENT, "host_cpu") == "host"
+    assert gated_feature(DEVICE_ENVIRONMENT, "last_boot") == "host"
+    assert gated_feature(DEVICE_ENVIRONMENT, "firing_alerts") == "alerts"
+    assert gated_feature(DEVICE_ENVIRONMENT, "stop_all_containers") == "container_control"
+    # Always created, or not ours: never gated.
+    assert gated_feature(DEVICE_ENVIRONMENT, "connected") is None
+    assert gated_feature(DEVICE_CONTAINER, "cpu") is None
+    assert gated_feature(DEVICE_STACK, "something_else") is None
 
 
 def test_empty_follows_all():

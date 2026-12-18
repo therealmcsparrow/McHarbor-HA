@@ -30,6 +30,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.helpers.translation import async_get_translations
 
 from .api.client import McHarborClient, normalize_url
 from .api.errors import (
@@ -419,28 +420,14 @@ _UNAVAILABLE = frozenset(
     }
 )
 
-# Names shown in the status table of the features step (the toggles are named in
-# strings.json).
-_FEATURE_LABELS = {
-    "core": "Containers, stacks and events",
-    "host": "Host sensors",
-    "updates": "Update entities",
-    "stack_control": "Stack switches and buttons",
-    "container_control": "Container switches and buttons",
-    "follow_through": "Follow-through on held actions",
-    "health": "Container health",
-    "backups": "Backups",
-    "maintenance": "Maintenance",
-    "alerts": "Firing alerts sensor",
-    "alert_ack": "Acknowledge alerts",
-    "approvals": "Approvals",
-    "approve": "Approve and deny",
-    "notify_updates": "Notify about updates",
-    "notify_alerts": "Notify about alerts",
-    "notify_approvals": "Notify about approvals",
-}
-
 _FEATURE_PREFIX = "feature_"
+
+# The words of the status table in the features step are translated, not built in code. The
+# feature names are the toggle labels of that step (`feature_<key>` under `data`); the
+# states are the options of the `feature_status` selector. No field uses that selector: it
+# only holds the words, in the one place hassfest and translators already handle.
+_NAME_KEY = f"component.{DOMAIN}.options.step.features.data.{_FEATURE_PREFIX}{{key}}"
+_STATUS_KEY = f"component.{DOMAIN}.selector.feature_status.options.{{state}}"
 
 
 def _clean_list(value: object) -> list[str]:
@@ -465,20 +452,38 @@ def _parse_phone_map(lines: list[str]) -> dict[str, str] | None:
     return result
 
 
-def _status_text(state: FeatureState, missing: frozenset[str], *, on: bool) -> str:
+def _has_duplicate_target(lines: list[str]) -> bool:
+    """True if two `target=user` lines name the same target (the last would silently win)."""
+    targets = [line.partition("=")[0].strip() for line in lines]
+    return len(targets) != len(set(targets))
+
+
+def _status_state(state: FeatureState, missing: frozenset[str], *, on: bool) -> str:
+    """The `feature_status` option that names this state."""
     if state is FeatureState.MISSING:
-        return f"Unavailable: needs {', '.join(sorted(missing))}"
+        return "missing"
     if state is FeatureState.NEEDS_SERVICE_ACCOUNT:
-        return "Unavailable: needs a service-account key"
+        return "needs_service_account"
     if state is FeatureState.NEEDS_NEWER_MCHARBOR:
-        return "Unavailable: needs a newer McHarbor"
+        return "needs_newer_mcharbor"
     if state is FeatureState.NEEDS_TARGETS:
-        return "On, but waits for notify targets (set them in the next step)"
+        return "waits_for_targets"
     if not on:
-        return "Off"
+        return "off"
     if missing:
-        return f"On, read-only: needs {', '.join(sorted(missing))} to act"
-    return "On"
+        return "on_read_only"
+    return "on"
+
+
+def _status_text(
+    words: Mapping[str, str], state: FeatureState, missing: frozenset[str], *, on: bool
+) -> str:
+    name = _status_state(state, missing, on=on)
+    template = words.get(_STATUS_KEY.format(state=name), name)
+    try:
+        return template.format(permissions=", ".join(sorted(missing)))
+    except (KeyError, IndexError, ValueError):  # a broken translation must not break the form
+        return template
 
 
 class McHarborOptionsFlow(OptionsFlowWithReload):
@@ -636,17 +641,23 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
             return await self.async_step_behaviour()
 
         options = self.config_entry.options
+        language = self.hass.config.language
+        words = {
+            **await async_get_translations(self.hass, language, "options", [DOMAIN]),
+            **await async_get_translations(self.hass, language, "selector", [DOMAIN]),
+        }
         lines = []
         fields: dict[Any, Any] = {}
         for feature, available, on in rows:
             current = feature_state(feature.key, perms, options)
             if available.state in _UNAVAILABLE:
-                text = _status_text(available.state, available.missing, on=False)
+                text = _status_text(words, available.state, available.missing, on=False)
             elif current.state is FeatureState.OFF_BY_USER or not on:
-                text = "Off"
+                text = _status_text(words, FeatureState.OFF_BY_USER, frozenset(), on=False)
             else:
-                text = _status_text(current.state, current.missing, on=True)
-            lines.append(f"- {_FEATURE_LABELS.get(feature.key, feature.key)}: {text}")
+                text = _status_text(words, current.state, current.missing, on=True)
+            name = words.get(_NAME_KEY.format(key=feature.key), feature.key)
+            lines.append(f"- {name}: {text}")
             if feature.toggle and available.state not in _UNAVAILABLE:
                 fields[vol.Optional(_FEATURE_PREFIX + feature.key, default=on)] = bool
         # What the saved features create for the selection from step 1.
@@ -702,6 +713,8 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_APPROVAL_IDENTITY] = "on_behalf_unsupported"
             elif phone_map is None:
                 errors[CONF_PHONE_MAP] = "invalid_phone_map"
+            elif _has_duplicate_target(map_lines):
+                errors[CONF_PHONE_MAP] = "duplicate_phone_map"
             elif identity != IDENTITY_BASIC and not (
                 approvers and all(target in phone_map for target in approvers)
             ):

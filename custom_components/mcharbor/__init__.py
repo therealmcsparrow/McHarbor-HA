@@ -11,6 +11,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -22,6 +23,7 @@ from .cleanup import (
     GoneDeviceRemover,
     async_remove_gone_store,
     gone,
+    remove_disabled_feature_entities,
     remove_transient_devices,
     remove_unfollowed_devices,
 )
@@ -51,7 +53,7 @@ from .const import (
 )
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
-from .features import unused_permissions
+from .features import feature_state, unused_permissions
 from .live import EventListener
 from .policy import ALLOWED_PERMISSIONS, Verdict
 
@@ -247,7 +249,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             if result.permissions.has(PERM_HOST_VIEW, env_id)
         },
     )
-    if result.permissions.has("alerts.view"):
+    # Only while the alerts feature is on: no polling, events or notifications otherwise.
+    # (One coordinator per instance: alerts.view must be held globally, as before.)
+    if (
+        result.permissions.has("alerts.view")
+        and feature_state("alerts", result.permissions, entry.options).on
+    ):
         data.alerts = AlertsCoordinator(
             hass, entry, client, {e: i.name or e for e, i in data.environment_info.items()}
         )
@@ -283,6 +290,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             )
         remove_transient_devices(device_registry, entry, data)
         remove_unfollowed_devices(device_registry, entry, data)
+        remove_disabled_feature_entities(er.async_get(hass), device_registry, entry, data)
         if hours := _remove_gone_hours(entry):
             remover = GoneDeviceRemover(hass, entry, data, timedelta(hours=hours))
             await remover.async_load()

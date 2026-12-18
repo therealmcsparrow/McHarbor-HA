@@ -6,7 +6,9 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from homeassistant.components.update import UpdateEntityFeature
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -16,7 +18,17 @@ from custom_components.mcharbor.api.models import Permissions
 from custom_components.mcharbor.const import CONF_CONTAINERS, CONF_STACKS, DOMAIN
 from custom_components.mcharbor.features import OPTION_FEATURES, entity_features
 from custom_components.mcharbor.filters import Selection, estimate
-from tests._setup import IID, container, env, make_client, make_entry, result, setup, stack
+from tests._setup import (
+    IID,
+    container,
+    env,
+    make_client,
+    make_entry,
+    patched,
+    result,
+    setup,
+    stack,
+)
 
 MANAGE_ALL = Permissions(
     permissions=frozenset(
@@ -367,6 +379,61 @@ async def test_host_feature_off_removes_host_sensors(hass):
 async def test_alerts_feature_off_removes_firing_alerts_sensor(hass):
     entry = await _setup_full(hass, **_features(alerts=False))
     assert _entities(hass, entry) == MAIN_ENTITIES - {"sensor|inst-1_1_firing_alerts"}
+
+
+CONTAINER_CONTROLS = {
+    e
+    for e in MAIN_ENTITIES
+    if e.startswith(("switch|", "button|")) and ("_container_" in e or "_all_containers" in e)
+}
+
+
+async def _reload_features(hass, entry, client, **states):
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, **_features(**states)}
+    )
+    with patched(client, validation=result(perms=FULL)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("feature", "removed"),
+    [
+        (
+            "stack_control",
+            {"switch|inst-1_stack_media_running", "button|inst-1_stack_media_restart"},
+        ),
+        ("container_control", CONTAINER_CONTROLS),
+        ("updates", {e for e in MAIN_ENTITIES if e.startswith("update|")}),
+        ("host", HOST_SENSORS),
+        ("alerts", {"sensor|inst-1_1_firing_alerts"}),
+    ],
+)
+async def test_feature_switched_off_removes_existing_entities(hass, feature, removed):
+    client = _full_client()
+    entry = await _setup_full(hass, client)
+    assert _entities(hass, entry) == MAIN_ENTITIES  # an existing install with defaults
+
+    await _reload_features(hass, entry, client, **{feature: False})
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert removed
+    assert _entities(hass, entry) == MAIN_ENTITIES - removed
+    # Switching it on again brings them back.
+    await _reload_features(hass, entry, client, **{feature: True})
+    assert _entities(hass, entry) == MAIN_ENTITIES
+
+
+async def test_read_only_key_removes_existing_controls_on_reload(hass):
+    client = _full_client()
+    entry = await _setup_full(hass, client)
+    view_only = replace(FULL, permissions=FULL.permissions - {"stacks.manage", "containers.manage"})
+    with patched(client, validation=result(perms=view_only)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    kinds = {e.split("|")[0] for e in _entities(hass, entry)}
+    assert not kinds & {"switch", "button"}
 
 
 async def test_estimate_matches_setup_with_sensor_features_off(hass):

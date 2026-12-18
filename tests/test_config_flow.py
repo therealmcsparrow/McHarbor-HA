@@ -519,6 +519,83 @@ async def test_on_behalf_offered_with_capability(hass):
         assert entry.options[CONF_PHONE_MAP] == {PIXEL: "alice"}
 
 
+async def test_on_behalf_submit_without_capability_is_refused(hass):
+    """The selector hides on_behalf, but a hand-built submit must be refused by the step."""
+    with _server():
+        entry = await _loaded(hass)
+        await _notify_services(hass, "mobile_app_pixel")
+        form = await _open_behaviour(hass, entry)
+        handler = hass.config_entries.options._progress[form["flow_id"]]
+        before = dict(entry.options)
+        shown = await handler.async_step_behaviour(
+            {
+                CONF_APPROVAL_IDENTITY: "on_behalf",
+                CONF_NOTIFY_TARGETS: [PIXEL],
+                CONF_APPROVER_TARGETS: [PIXEL],
+                CONF_PHONE_MAP: [f"{PIXEL}=alice"],
+            }
+        )
+        assert shown["type"] is FlowResultType.FORM
+        assert shown["errors"] == {CONF_APPROVAL_IDENTITY: "on_behalf_unsupported"}
+        assert entry.options == before
+
+
+async def test_phone_map_duplicate_target_is_an_error(hass):
+    with _server():
+        entry = await _loaded(hass)
+        await _notify_services(hass, "mobile_app_pixel", "mobile_app_iphone")
+        form = await _open_behaviour(hass, entry)
+        base = {
+            CONF_APPROVAL_IDENTITY: "phone_map",
+            CONF_NOTIFY_TARGETS: [PIXEL, IPHONE],
+            CONF_APPROVER_TARGETS: [PIXEL, IPHONE],
+        }
+        bad = await _configure(
+            hass,
+            form,
+            {**base, CONF_PHONE_MAP: [f"{PIXEL}=alice", f"{IPHONE}=bob", f"{PIXEL}=carol"]},
+        )
+        assert bad["type"] is FlowResultType.FORM
+        assert bad["errors"] == {CONF_PHONE_MAP: "duplicate_phone_map"}
+        assert CONF_PHONE_MAP not in entry.options or entry.options[CONF_PHONE_MAP] == {}
+        good = await _configure(
+            hass, form, {**base, CONF_PHONE_MAP: [f"{PIXEL}=alice", f"{IPHONE}=bob"]}
+        )
+        assert good["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_features_status_words_come_from_translations(hass):
+    async def fake(hass_, language, category, integrations=None, config_flow=None):
+        assert language == hass.config.language
+        assert list(integrations) == [DOMAIN]
+        return {
+            f"component.{DOMAIN}.options.step.features.data.feature_host": "HOST-LABEL",
+            f"component.{DOMAIN}.options.step.features.data.feature_approve": "APPROVE-LABEL",
+            f"component.{DOMAIN}.selector.feature_status.options.off": "OFF-WORD",
+            f"component.{DOMAIN}.selector.feature_status.options.needs_service_account": (
+                "SERVICE-WORD"
+            ),
+        }
+
+    with _server():
+        entry = await _loaded(hass, **{CONF_FEATURES: {"host": False}})
+        with patch("custom_components.mcharbor.config_flow.async_get_translations", fake):
+            form = await _open_features(hass, entry)
+    status = form["description_placeholders"]["status"]
+    assert "- HOST-LABEL: OFF-WORD" in status
+    assert "- APPROVE-LABEL: SERVICE-WORD" in status
+
+
+async def test_features_status_english_from_strings(hass):
+    with _server():
+        entry = await _loaded(hass, **{CONF_FEATURES: {"host": False}})
+        form = await _open_features(hass, entry)
+    lines = form["description_placeholders"]["status"].splitlines()
+    assert "- Host sensors: Off" in lines
+    assert "- Update entities: On" in lines
+    assert "- Acknowledge alerts: Unavailable: needs alerts.acknowledge" in lines
+
+
 @pytest.mark.parametrize("identity", ["phone_map", "on_behalf"])
 async def test_phone_map_required_for_phone_map_and_on_behalf(hass, identity):
     capable = replace(FULL, features=frozenset({"approvals.on_behalf"}))

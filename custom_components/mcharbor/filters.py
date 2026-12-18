@@ -131,6 +131,8 @@ class Counts:
 #   managed    only unprotected stacks of type "managed" (update.py skips the others)
 
 _ENV, _STACK, _CONTAINER = "environment", "stack", "container"
+# The device kinds, for `gated_feature`.
+DEVICE_ENVIRONMENT, DEVICE_STACK, DEVICE_CONTAINER = _ENV, _STACK, _CONTAINER
 
 
 @dataclass(frozen=True)
@@ -140,24 +142,96 @@ class _Rule:
     entities: int
     when: str = "any"
     source: str = ""  # where the entities are created, for whoever changes them
+    # The entities' unique-id keys (`<device identifier>_<key>`), one per entity. Setup
+    # uses them to remove the entities of a feature that is switched off.
+    keys: tuple[str, ...] = ()
 
 
 _RULES: tuple[_Rule, ...] = (
     # Environment (never filtered).
-    _Rule(_ENV, None, 1, source="binary_sensor.py: connected"),
-    _Rule(_ENV, None, 5, source="sensor.py: COUNT_SENSORS"),
-    _Rule(_ENV, "host", 11, source="sensor.py: HOST_SENSORS (10) + last_boot"),
-    _Rule(_ENV, "alerts", 1, source="sensor.py: FiringAlertsSensor"),
-    _Rule(_ENV, "container_control", 3, source="button.py: EnvironmentContainersButton"),
+    _Rule(_ENV, None, 1, source="binary_sensor.py: connected", keys=("connected",)),
+    _Rule(
+        _ENV,
+        None,
+        5,
+        source="sensor.py: COUNT_SENSORS",
+        keys=(
+            "containers_running",
+            "containers_stopped",
+            "containers_paused",
+            "containers_total",
+            "stacks_total",
+        ),
+    ),
+    _Rule(
+        _ENV,
+        "host",
+        11,
+        source="sensor.py: HOST_SENSORS (10) + last_boot",
+        keys=(
+            "host_cpu",
+            "host_memory",
+            "host_memory_used",
+            "host_load_1",
+            "host_load_5",
+            "host_load_15",
+            "host_disk",
+            "host_disk_used",
+            "docker_version",
+            "operating_system",
+            "last_boot",
+        ),
+    ),
+    _Rule(
+        _ENV, "alerts", 1, source="sensor.py: FiringAlertsSensor", keys=("firing_alerts",)
+    ),
+    _Rule(
+        _ENV,
+        "container_control",
+        3,
+        source="button.py: EnvironmentContainersButton",
+        keys=("start_all_containers", "stop_all_containers", "restart_all_containers"),
+    ),
     # Stack.
-    _Rule(_STACK, None, 1, source="sensor.py: StackStatusSensor"),
-    _Rule(_STACK, "stack_control", 2, "open", "switch.py + button.py: running, restart"),
-    _Rule(_STACK, "updates", 1, "managed", "update.py: StackUpdate"),
+    _Rule(_STACK, None, 1, source="sensor.py: StackStatusSensor", keys=("status",)),
+    _Rule(
+        _STACK,
+        "stack_control",
+        2,
+        "open",
+        "switch.py + button.py: running, restart",
+        ("running", "restart"),
+    ),
+    _Rule(_STACK, "updates", 1, "managed", "update.py: StackUpdate", ("update",)),
     # Container.
-    _Rule(_CONTAINER, None, 3, source="sensor.py: state, cpu, memory"),
-    _Rule(_CONTAINER, "container_control", 2, "open", "switch.py + button.py: running, restart"),
-    _Rule(_CONTAINER, "updates", 1, "open", "update.py: ContainerUpdate"),
+    _Rule(
+        _CONTAINER,
+        None,
+        3,
+        source="sensor.py: state, cpu, memory",
+        keys=("state", "cpu", "memory"),
+    ),
+    _Rule(
+        _CONTAINER,
+        "container_control",
+        2,
+        "open",
+        "switch.py + button.py: running, restart",
+        ("running", "restart"),
+    ),
+    _Rule(_CONTAINER, "updates", 1, "open", "update.py: ContainerUpdate", ("update",)),
 )
+
+
+def gated_feature(device: str, key: str) -> str | None:
+    """The feature an entity of a `DEVICE_*` kind belongs to, from the key of its unique id.
+
+    None for an entity that is always created and for a key that is not in the table.
+    """
+    for rule in _RULES:
+        if rule.device == device and key in rule.keys:
+            return rule.feature
+    return None
 
 
 def _count(device: str, enabled: Collection[str], *, protected: bool, managed: bool) -> int:

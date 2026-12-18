@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -16,7 +17,17 @@ from custom_components.mcharbor.const import (
     CONF_STACKS,
     DOMAIN,
 )
-from tests._setup import IID, container, make_client, make_entry, patched, setup, stack
+from tests._setup import (
+    IID,
+    container,
+    env,
+    make_client,
+    make_entry,
+    patched,
+    result,
+    setup,
+    stack,
+)
 
 GONE_STACK = f"{IID}_stack_gone"
 GONE_CONTAINER = f"{IID}_1_container_gone"
@@ -191,9 +202,69 @@ async def test_cleanup_leaves_devices_of_unread_environments(hass):
     client.get_containers.side_effect = McHarborConnectionError("down")
     client.get_stacks.side_effect = McHarborConnectionError("down")
     await _reload_with(hass, entry, client, **{CONF_STACKS: ["media"]})
-    # Nothing could be read, so nothing is judged.
+    # Nothing could be read, so nothing is judged (and setup got as far as cleanup).
+    assert entry.state is ConfigEntryState.LOADED
     assert _device(hass, entry, f"{IID}_stack_other") is not None
     assert _device(hass, entry, f"{IID}_1_container_redis") is not None
+
+
+async def test_cleanup_judges_the_read_environment_and_spares_the_unread_one(hass):
+    envs = [env("1"), env("2", name="Remote")]
+    down: set[str] = set()
+    client = make_client(envs=envs)
+
+    async def stacks(env_id):
+        if env_id in down:
+            raise McHarborConnectionError("down")
+        if env_id == "1":
+            return [replace(stack(n), type="managed") for n in ("media", "dropme")]
+        return [replace(stack("other"), environment_id="2", type="managed")]
+
+    async def containers(env_id):
+        if env_id in down:
+            raise McHarborConnectionError("down")
+        if env_id == "1":
+            return [container("plex", stack="media"), container("gone-soon", stack="dropme")]
+        return [container("redis", stack="other")]
+
+    client.get_stacks.side_effect = stacks
+    client.get_containers.side_effect = containers
+    validation = result(envs=envs)
+    entry = make_entry(selected=("1", "2"))
+    await setup(hass, entry, client, validation=validation)
+    # A stack name is unique per instance, so a stack of the read environment is dropped only
+    # when every environment was read: "dropme" stays while environment 2 is unread.
+    kept = (f"{IID}_stack_other", f"{IID}_2_container_redis", f"{IID}_stack_dropme")
+    judged = (f"{IID}_1_container_gone-soon",)
+    for ident in (*kept, *judged):
+        assert _device(hass, entry, ident) is not None
+
+    # Environment 2 cannot be read at the reload; environment 1 can.
+    down.add("2")
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_STACKS: ["media"]}
+    )
+    with patched(client, validation=validation):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.environments["2"].data is None
+    # Cleanup ran: a container of the read environment that nobody follows is gone ...
+    for ident in judged:
+        assert _device(hass, entry, ident) is None
+    # ... and nothing is judged that an unread environment may hold.
+    for ident in kept:
+        assert _device(hass, entry, ident) is not None
+    assert _device(hass, entry, f"{IID}_stack_media") is not None
+
+    # Once environment 2 is read again, the stack nobody follows goes too.
+    down.clear()
+    with patched(client, validation=validation):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert _device(hass, entry, f"{IID}_stack_dropme") is None
+    assert _device(hass, entry, f"{IID}_stack_other") is None
 
 
 async def test_cleanup_leaves_gone_devices_to_the_gone_remover(hass):
