@@ -401,7 +401,6 @@ def test_readme_links_resolve():
     assert broken == []
 
 
-@pytest.mark.xfail(strict=True, reason="the README is written later (Task 8.2); drop this then")
 def test_every_blueprint_is_linked_from_readme():
     assert _files(), "no blueprint files"
     _, files = _check_readme(README.read_text(encoding="utf-8"))
