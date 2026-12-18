@@ -204,7 +204,7 @@
     "step": {
       "follow": {
         "title": "What to follow (1 of 3)",
-        "description": "Choose what Home Assistant follows. Leave stacks, containers and labels empty to follow everything. A container is followed when its stack or its name is listed, or when one of its labels matches. A stack is followed when it is listed or one of its containers is followed. Write labels as key=value.\n\nNow: {devices} devices, {entities} entities.",
+        "description": "Choose what Home Assistant follows. Leave stacks, containers and labels empty to follow everything. A container is followed when its stack or its name is listed, or when one of its labels matches. A stack is followed when it is listed or one of its containers is followed. Write labels as key=value.\n\nNow: {devices} devices, up to {entities} entities.",
         "data": {
           "environments": "Environments",
           "stacks": "Stacks",
@@ -219,7 +219,7 @@
       },
       "features": {
         "title": "Features (2 of 3)",
-        "description": "Your selection: {devices} devices, about {entities} entities.\n\n{status}\n\nSwitch features on or off below. A feature that the API key or McHarbor cannot support has no switch. Close this dialog to discard your changes.",
+        "description": "Your selection: {devices} devices, up to {entities} entities.\n\n{status}\n\nSwitch features on or off below. A feature that the API key or McHarbor cannot support has no switch. Close this dialog to discard your changes.",
         "data": {
           "feature_core": "Containers, stacks and events",
           "feature_host": "Host sensors",

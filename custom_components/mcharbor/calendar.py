@@ -18,7 +18,7 @@ from .maintenance import MaintenanceCoordinator
 
 PARALLEL_UPDATES = 0
 
-# A period with no end is shown for this long, from now.
+# A period with no end is shown until this long after now (or after its start, if later).
 OPEN_ENDED = timedelta(hours=1)
 DEFAULT_SUMMARY = "Maintenance"
 
@@ -56,6 +56,8 @@ class MaintenanceCalendar(CoordinatorEntity[MaintenanceCoordinator], CalendarEnt
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_maintenance_calendar"
         self._env_id = env_id
+        # When an open-ended period without a start time was first seen.
+        self._seen_open: datetime | None = None
 
     @property
     def available(self) -> bool:
@@ -71,9 +73,18 @@ class MaintenanceCalendar(CoordinatorEntity[MaintenanceCoordinator], CalendarEnt
         events: list[CalendarEvent] = []
         if (state := data.states.get(self._env_id)) is not None:
             if state.until is not None:
+                self._seen_open = None
                 start, end = state.started_at or now, state.until
             else:
-                start, end = now, now + OPEN_ENDED
+                # The start must not move between reads, or an "event start"
+                # automation fires on every refresh and "event end" never fires.
+                if state.started_at is not None:
+                    start = state.started_at
+                else:
+                    if self._seen_open is None:
+                        self._seen_open = now
+                    start = self._seen_open
+                end = max(start, now) + OPEN_ENDED
             if end > start:
                 events.append(
                     CalendarEvent(
@@ -83,6 +94,8 @@ class MaintenanceCalendar(CoordinatorEntity[MaintenanceCoordinator], CalendarEnt
                         uid=f"{self._env_id}:period",
                     )
                 )
+        else:
+            self._seen_open = None
         for window in data.windows.get(self._env_id, []):
             if not window.enabled or window.next_run_at is None:
                 continue

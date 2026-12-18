@@ -260,7 +260,7 @@ async def _setup_full(hass, client=None, **options):
     return entry
 
 
-async def test_default_options_same_entities_as_before(hass):
+async def test_default_options_keep_previous_entities(hass):
     entry = await _setup_full(hass)
     entities = _entities(hass, entry)
     # Every entity of the previous release is still there, with the same unique id ...
