@@ -1,0 +1,82 @@
+blueprint:
+  name: McHarbor - start a stack when someone is home, stop it when nobody is
+  description: >-
+    Starts a stack when the first person arrives and stops it after everybody has been away
+    for a while. Both go through the McHarbor action "stack_action", so each call shows up
+    as a "mcharbor_action" event.
+
+
+    Pick the stack's Running switch. It exists only when the key may control stacks (feature
+    "stack_control"). Stopping a stack stops every container in it, so use it for things like
+    a media server and not for a service that others rely on.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/presence_stack.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    stack:
+      name: Stack
+      description: The Running switch of the stack.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: switch
+    people:
+      name: People
+      description: The people or trackers that count as "home".
+      selector:
+        entity:
+          domain: [person, device_tracker]
+          multiple: true
+    away_for:
+      name: Stop after everybody has been away for
+      description: A short trip out does not stop the stack.
+      default:
+        minutes: 15
+      selector:
+        duration:
+
+variables:
+  people: !input people
+  stack: !input stack
+
+triggers:
+  - trigger: state
+    id: arrive
+    entity_id: !input people
+    to: home
+  - trigger: state
+    id: leave
+    entity_id: !input people
+    for: !input away_for
+
+actions:
+  - choose:
+      - alias: Someone arrived and the stack is off
+        conditions:
+          - condition: trigger
+            id: arrive
+          - condition: template
+            value_template: "{{ is_state(stack, 'off') }}"
+        sequence:
+          - action: mcharbor.stack_action
+            target:
+              entity_id: !input stack
+            data:
+              action: up
+      - alias: Nobody is home and the stack is on
+        conditions:
+          - condition: trigger
+            id: leave
+          - condition: template
+            value_template: >-
+              {{ people | select('is_state', 'home') | list | length == 0
+                 and is_state(stack, 'on') }}
+        sequence:
+          - action: mcharbor.stack_action
+            target:
+              entity_id: !input stack
+            data:
+              action: stop
+
+mode: single

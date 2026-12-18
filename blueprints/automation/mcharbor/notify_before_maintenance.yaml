@@ -1,0 +1,89 @@
+blueprint:
+  name: McHarbor - tell me before a maintenance window
+  description: >-
+    Sends a message a while before a McHarbor maintenance window starts, and optionally when
+    it ends. It reads the Maintenance calendar of the environment.
+
+
+    The calendar shows the period in progress and only the next run of each enabled window,
+    so the message comes for the next run only. McHarbor repeats a window by itself, and the
+    calendar shows the following run once the current one is over.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/notify_before_maintenance.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    calendar:
+      name: Maintenance calendar
+      description: The Maintenance calendar of the environment.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: calendar
+    before:
+      name: How long before the start
+      description: >-
+        In seconds, as a negative number: -900 is 15 minutes before the window starts.
+      default: -900
+      selector:
+        number:
+          min: -86400
+          max: 0
+          step: 60
+          unit_of_measurement: seconds
+          mode: box
+    tell_end:
+      name: Tell me when it ends
+      description: Also send a message when the window ends.
+      default: false
+      selector:
+        boolean:
+    notify_service:
+      name: Notify service
+      description: The notify action to send the message with, for example notify.mobile_app_pixel.
+      default: notify.notify
+      selector:
+        text:
+
+variables:
+  tell_end: !input tell_end
+
+triggers:
+  - trigger: calendar
+    id: soon
+    event: start
+    entity_id: !input calendar
+    offset: !input before
+  - trigger: calendar
+    id: over
+    event: end
+    entity_id: !input calendar
+    offset: "0:0:0"
+
+actions:
+  - choose:
+      - alias: A window is about to start
+        conditions:
+          - condition: trigger
+            id: soon
+        sequence:
+          - action: !input notify_service
+            data:
+              title: McHarbor maintenance
+              message: >-
+                {{ trigger.calendar_event.summary }} starts at
+                {{ as_timestamp(trigger.calendar_event.start) | timestamp_custom('%H:%M') }}.
+      - alias: A window is over
+        conditions:
+          - condition: trigger
+            id: over
+          - condition: template
+            value_template: "{{ tell_end }}"
+        sequence:
+          - action: !input notify_service
+            data:
+              title: McHarbor maintenance
+              message: "{{ trigger.calendar_event.summary }} is over."
+
+mode: queued
+max_exceeded: silent

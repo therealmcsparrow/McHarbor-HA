@@ -1,0 +1,100 @@
+blueprint:
+  name: McHarbor - tell me about approval requests
+  description: >-
+    Sends a message when McHarbor holds an action for approval, and updates the same message
+    when the request is approved, denied, has expired or is withdrawn. Use it for people who
+    should know about a request but do not decide it.
+
+
+    Approve and Deny are not here, on purpose. The buttons come from the integration itself,
+    on the phones chosen as approver targets in the McHarbor options (feature
+    "notify_approvals"). Each tap is checked there: a single-use token, the notification, the
+    phone's user and the request still being open. A blueprint cannot do these checks, and an
+    automation has no Home Assistant user, so the identity modes "phone_map" and "on_behalf"
+    would refuse it. A message from this blueprint carries its own tag, so it never replaces
+    the integration's message.
+
+
+    Pick the Approvals event entity. There is one per McHarbor instance.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/approve_from_phone.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    approvals:
+      name: Approvals event entity
+      description: The Approvals event entity of the McHarbor instance.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: event
+    tell_outcome:
+      name: Tell me how it ended
+      description: Replace the message with the outcome (approved, denied, expired or withdrawn).
+      default: true
+      selector:
+        boolean:
+    notify_service:
+      name: Notify service
+      description: The notify action to send the message with, for example notify.mobile_app_pixel.
+      default: notify.notify
+      selector:
+        text:
+
+variables:
+  tell_outcome: !input tell_outcome
+  outcomes:
+    approved: Approved
+    denied: Denied
+    expired: Expired
+    cancelled: Withdrawn
+    executed: Done
+
+triggers:
+  - trigger: state
+    entity_id: !input approvals
+
+conditions:
+  - condition: template
+    alias: A real event, not a restart of the entity
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.from_state.state != 'unavailable'
+         and trigger.to_state is not none
+         and trigger.to_state.state not in ['unavailable', 'unknown'] }}
+
+actions:
+  - variables:
+      kind: "{{ trigger.to_state.attributes.event_type }}"
+      tag: "mcharbor_blueprint_approval_{{ trigger.to_state.attributes.approval }}"
+  - choose:
+      - alias: A request was made
+        conditions:
+          - condition: template
+            value_template: "{{ kind == 'requested' }}"
+        sequence:
+          - action: !input notify_service
+            data:
+              title: McHarbor approval
+              message: >-
+                {{ trigger.to_state.attributes.requester }} asks for approval on
+                {{ trigger.to_state.attributes.resource }}
+                ({{ trigger.to_state.attributes.environment }}).
+                An approver can decide it on their phone.
+              data:
+                tag: "{{ tag }}"
+      - alias: The request ended
+        conditions:
+          - condition: template
+            value_template: "{{ tell_outcome and kind in outcomes }}"
+        sequence:
+          - action: !input notify_service
+            data:
+              title: McHarbor approval
+              message: >-
+                {{ outcomes[kind] }}: {{ trigger.to_state.attributes.resource }}
+              data:
+                tag: "{{ tag }}"
+
+mode: queued
+max_exceeded: silent
