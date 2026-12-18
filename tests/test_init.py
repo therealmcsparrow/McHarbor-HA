@@ -312,6 +312,23 @@ async def test_permission_unused_cleared_when_feature_on(hass):
     assert _unused_issue(hass, entry) is None
 
 
+async def test_permission_unused_stays_ignored_after_reload(hass):
+    entry = make_entry()
+    await setup(hass, entry, make_client(), validation=result(perms=ACK_KEY))
+    issue_id = f"permission_unused_{entry.entry_id}"
+    assert _unused_issue(hass, entry) is not None
+    ir.async_ignore_issue(hass, DOMAIN, issue_id, True)
+    assert _unused_issue(hass, entry).dismissed_version is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with patched(make_client(), validation=result(perms=ACK_KEY)):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    issue = _unused_issue(hass, entry)
+    assert issue is not None
+    assert issue.dismissed_version is not None
+
+
 async def test_permission_unused_removed_on_entry_remove(hass):
     entry = make_entry()
     await setup(hass, entry, make_client(), validation=result(perms=ACK_KEY))

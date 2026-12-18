@@ -132,7 +132,8 @@ def _update_interval_hours(entry: ConfigEntry) -> int:
 
 
 def _delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    for key in (ISSUE_KEY_TOO_BROAD, ISSUE_KEY_TOO_BROAD_COMMERCIAL, ISSUE_KEY_PERMISSION_UNUSED):
+    # permission_unused is excluded: deleting it here would drop an Ignore on every setup.
+    for key in (ISSUE_KEY_TOO_BROAD, ISSUE_KEY_TOO_BROAD_COMMERCIAL):
         ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, key))
 
 
@@ -363,5 +364,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: McHarborConfigEntry) ->
 async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> None:
     """Drop the repair issues and the stores of a removed entry."""
     _delete_issues(hass, entry)
+    ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, ISSUE_KEY_PERMISSION_UNUSED))
     await async_remove_approval_store(hass, entry)
     await async_remove_gone_store(hass, entry.entry_id)
