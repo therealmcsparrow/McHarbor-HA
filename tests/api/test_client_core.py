@@ -139,6 +139,47 @@ async def test_403_without_permission_name(mch_state, client):
     with pytest.raises(McHarborPermissionError) as e:
         await client._request("GET", "/api/x")
     assert e.value.permission is None
+    assert e.value.reason is None
+
+
+async def test_403_carries_the_machine_reason(mch_state, client):
+    mch_state.reply(
+        "GET",
+        "/api/x",
+        status=403,
+        payload={
+            "success": False,
+            "code": "err.forbidden",
+            "data": {"reason": "separation_of_duties"},
+        },
+    )
+    with pytest.raises(McHarborPermissionError) as e:
+        await client._request("GET", "/api/x")
+    assert e.value.reason == "separation_of_duties"
+
+
+async def test_403_ignores_an_unsafe_reason(mch_state, client):
+    mch_state.reply(
+        "GET",
+        "/api/x",
+        status=403,
+        payload={"success": False, "data": {"reason": "Not a reason! <b>x</b>"}},
+    )
+    with pytest.raises(McHarborPermissionError) as e:
+        await client._request("GET", "/api/x")
+    assert e.value.reason is None
+
+
+async def test_409_carries_the_machine_reason(mch_state, client):
+    mch_state.reply(
+        "GET",
+        "/api/x",
+        status=409,
+        payload={"success": False, "code": "err.forbidden", "data": {"reason": "not_pending"}},
+    )
+    with pytest.raises(McHarborApiError) as e:
+        await client._request("GET", "/api/x")
+    assert e.value.reason == "not_pending"
 
 
 async def test_500_raises_api_error_with_code(mch_state, client):

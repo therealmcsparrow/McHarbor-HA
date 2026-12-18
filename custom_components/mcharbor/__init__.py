@@ -10,10 +10,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.typing import ConfigType
 
 from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
@@ -60,6 +62,7 @@ from .insights import HealthCoordinator
 from .live import EventListener
 from .maintenance import MaintenanceCoordinator
 from .policy import ALLOWED_PERMISSIONS, Verdict
+from .services import async_register_services
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -222,6 +225,15 @@ def _create_feature_coordinators(
             maintained.append(env_id)
     if maintained:
         data.maintenance = MaintenanceCoordinator(hass, data.client, maintained, entry)
+
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the actions once; they work on whichever entry the target entity belongs to."""
+    async_register_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> bool:

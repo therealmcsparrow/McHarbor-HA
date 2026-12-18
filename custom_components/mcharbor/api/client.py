@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json as jsonlib
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
@@ -55,6 +56,15 @@ PAGE_SIZE = 100
 MAX_PAGES = 50  # hard cap: 5000 rows, so a bad server cannot loop us forever
 CONTAINER_ACTIONS = frozenset({"start", "stop", "restart"})
 STACK_ACTIONS = frozenset({"up", "stop", "restart", "update"})
+
+
+_REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _reason(data: Any) -> str | None:
+    """McHarbor's machine reason of a refusal (`data.reason`), only if it is a plain word."""
+    value = data.get("reason") if isinstance(data, dict) else None
+    return value if isinstance(value, str) and _REASON_RE.match(value) else None
 
 
 def normalize_url(url: str) -> str:
@@ -460,13 +470,14 @@ class McHarborClient:
             raise McHarborApprovalRequired(ApprovalHold.from_api(data))
         if status == 401:
             raise McHarborAuthError("invalid API key")
+        reason = _reason(data)
         if status == 403:
             perm = data.get("permission") if isinstance(data, dict) else None
             raise McHarborPermissionError(
-                "permission denied", perm if isinstance(perm, str) else None
+                "permission denied", perm if isinstance(perm, str) else None, reason
             )
         if not 200 <= status < 300:
-            raise McHarborApiError(f"HTTP {status}", status, code)
+            raise McHarborApiError(f"HTTP {status}", status, code, reason)
         if status == 204:
             return None
         if body is None:

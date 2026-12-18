@@ -95,6 +95,14 @@ SSE_CONNECT_TIMEOUT = 30.0
 
 EVENT_ALERT = "mcharbor_alert"
 EVENT_APPROVAL = "mcharbor_approval"
+# One audit event per action call (services and, later, phone buttons).
+EVENT_ACTION = "mcharbor_action"
+ACTION_SOURCE_SERVICE = "action"
+ACTION_SOURCE_NOTIFICATION = "notification"
+ACTION_RESULT_DONE = "done"
+ACTION_RESULT_HELD = "held"
+ACTION_RESULT_DENIED = "denied"
+ACTION_RESULT_FAILED = "failed"
 
 # Optional permission that adds the host sensors of an environment.
 PERM_HOST_VIEW = "host.view"

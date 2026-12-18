@@ -46,5 +46,12 @@
     "switch": {
       "running": { "default": "mdi:play-box-outline", "state": { "off": "mdi:stop-circle-outline" } }
     }
+  },
+  "services": {
+    "container_action": { "service": "mdi:docker" },
+    "stack_action": { "service": "mdi:layers-outline" },
+    "acknowledge_alert": { "service": "mdi:bell-check-outline" },
+    "approve": { "service": "mdi:check-decagram-outline" },
+    "deny": { "service": "mdi:close-octagon-outline" }
   }
 }

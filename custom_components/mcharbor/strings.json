@@ -219,6 +219,48 @@
     },
     "bulk_action_failed": {
       "message": "{failed} of {total} containers could not be changed: {containers}. Check the Home Assistant log."
+    },
+    "target_not_mcharbor": {
+      "message": "The target is not a McHarbor entity."
+    },
+    "target_wrong_kind": {
+      "message": "This action does not work on that kind of McHarbor entity."
+    },
+    "entry_not_loaded": {
+      "message": "The McHarbor connection of that entity is not loaded."
+    },
+    "feature_unavailable": {
+      "message": "The {feature} feature is off, or the McHarbor API key cannot use it."
+    },
+    "alert_unknown": {
+      "message": "That alert is not firing in this environment."
+    },
+    "alert_not_acknowledgeable": {
+      "message": "McHarbor did not say what this alert fired for, so it cannot be acknowledged from Home Assistant."
+    },
+    "approval_unknown": {
+      "message": "That approval is not pending."
+    },
+    "approval_closed": {
+      "message": "That approval is no longer open: it was decided, expired or withdrawn."
+    },
+    "identity_unmapped": {
+      "message": "Your Home Assistant user has no phone that is mapped to a McHarbor user. Map it in the integration options."
+    },
+    "identity_ambiguous": {
+      "message": "Your phones are mapped to different McHarbor users. Keep one McHarbor user per Home Assistant user."
+    },
+    "on_behalf_unsupported": {
+      "message": "This McHarbor cannot decide on behalf of a user. Update McHarbor or choose another identity option."
+    },
+    "separation_of_duties": {
+      "message": "You cannot decide a request you made yourself."
+    },
+    "on_behalf_rejected": {
+      "message": "McHarbor does not accept that user to decide on behalf. Check the phone map and the user's permissions."
+    },
+    "invalid_data": {
+      "message": "The action data is not valid."
     }
   },
   "issues": {
@@ -316,7 +358,61 @@
       "on_behalf_unsupported": "This McHarbor cannot decide on behalf of a user."
     }
   },
+  "services": {
+    "container_action": {
+      "name": "Container action",
+      "description": "Starts, stops or restarts a container.",
+      "fields": {
+        "action": { "name": "Action", "description": "What to do with the container." }
+      }
+    },
+    "stack_action": {
+      "name": "Stack action",
+      "description": "Brings a stack up, stops it or restarts it.",
+      "fields": {
+        "action": { "name": "Action", "description": "What to do with the stack." }
+      }
+    },
+    "acknowledge_alert": {
+      "name": "Acknowledge alert",
+      "description": "Acknowledges a firing alert in McHarbor. Administrators only.",
+      "fields": {
+        "alert": {
+          "name": "Alert",
+          "description": "The id of the alert, as in the data of the alert event."
+        }
+      }
+    },
+    "approve": {
+      "name": "Approve request",
+      "description": "Approves a pending request in McHarbor. Administrators only. McHarbor records who approved as set in the integration options.",
+      "fields": {
+        "approval": {
+          "name": "Approval",
+          "description": "The id of the approval, as in the data of the approval event."
+        },
+        "note": { "name": "Note", "description": "An optional note added to the decision." }
+      }
+    },
+    "deny": {
+      "name": "Deny request",
+      "description": "Denies a pending request in McHarbor. Administrators only.",
+      "fields": {
+        "approval": {
+          "name": "Approval",
+          "description": "The id of the approval, as in the data of the approval event."
+        },
+        "note": { "name": "Note", "description": "An optional note added to the decision." }
+      }
+    }
+  },
   "selector": {
+    "container_action": {
+      "options": { "start": "Start", "stop": "Stop", "restart": "Restart" }
+    },
+    "stack_action": {
+      "options": { "up": "Up", "stop": "Stop", "restart": "Restart" }
+    },
     "assist": {
       "options": {
         "follow": "Follow Home Assistant",
