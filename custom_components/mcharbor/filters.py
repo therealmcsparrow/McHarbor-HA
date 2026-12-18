@@ -49,7 +49,8 @@ def _strings(value: object) -> frozenset[str]:
     return frozenset(s.strip() for s in value if isinstance(s, str) and s.strip())
 
 
-def _parse_label(text: str) -> tuple[str, str] | None:
+def parse_label(text: str) -> tuple[str, str] | None:
+    """`key=value` to (key, value); None without "=" or with an empty key."""
     key, sep, value = text.partition("=")
     key = key.strip()
     return (key, value.strip()) if sep and key else None
@@ -70,7 +71,7 @@ class Selection:
         is not a string or is empty, and a label without "=" or with an empty key. The label
         value may be empty and may itself contain "=" (the first "=" splits).
         """
-        labels = (_parse_label(t) for t in _strings(options.get(CONF_LABELS)))
+        labels = (parse_label(t) for t in _strings(options.get(CONF_LABELS)))
         return cls(
             stacks=_strings(options.get(CONF_STACKS)),
             containers=_strings(options.get(CONF_CONTAINERS)),

@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
@@ -22,6 +23,9 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -38,10 +42,23 @@ from .api.errors import (
 )
 from .api.models import Environment, Permissions
 from .const import (
+    ASSIST_FOLLOW,
+    ASSIST_MODES,
     CONF_ALERT_NOTIFICATIONS,
     CONF_API_KEY,
+    CONF_APPROVAL_IDENTITY,
+    CONF_APPROVER_TARGETS,
+    CONF_ASSIST,
+    CONF_CONTAINERS,
     CONF_ENVIRONMENTS,
+    CONF_FEATURES,
+    CONF_LABELS,
+    CONF_NOTIFY_TARGETS,
+    CONF_PHONE_MAP,
     CONF_REMOVE_GONE_HOURS,
+    CONF_STACKS,
+    CONF_UNLOCK_APPROVE,
+    CONF_UNLOCK_INSTALL,
     CONF_UPDATE_INTERVAL_HOURS,
     CONF_URL,
     CONF_VERIFY_SSL,
@@ -49,12 +66,27 @@ from .const import (
     DEFAULT_REMOVE_GONE_HOURS,
     DEFAULT_UPDATE_INTERVAL_HOURS,
     DOMAIN,
+    IDENTITY_BASIC,
+    IDENTITY_MODES,
+    IDENTITY_ON_BEHALF,
     MAX_REMOVE_GONE_HOURS,
     MIN_MCHARBOR_VERSION,
     MIN_UPDATE_INTERVAL_HOURS,
     REQUIRED_PERMISSIONS,
     USER_AGENT,
 )
+from .features import (
+    FEATURES,
+    Feature,
+    FeatureResult,
+    FeatureState,
+    entity_features,
+    feature_state,
+    scoped_permissions,
+    switched_on,
+)
+from .features import supports_on_behalf as features_supports_on_behalf
+from .filters import Selection, estimate, parse_label
 from .policy import (
     ALLOWED_PERMISSIONS,
     Verdict,
@@ -379,28 +411,338 @@ class McHarborConfigFlow(_ValidatingMixin, ConfigFlow, domain=DOMAIN):
         )
 
 
+_UNAVAILABLE = frozenset(
+    {
+        FeatureState.MISSING,
+        FeatureState.NEEDS_SERVICE_ACCOUNT,
+        FeatureState.NEEDS_NEWER_MCHARBOR,
+    }
+)
+
+# Names shown in the status table of the features step (the toggles are named in
+# strings.json).
+_FEATURE_LABELS = {
+    "core": "Containers, stacks and events",
+    "host": "Host sensors",
+    "updates": "Update entities",
+    "stack_control": "Stack switches and buttons",
+    "container_control": "Container switches and buttons",
+    "follow_through": "Follow-through on held actions",
+    "health": "Container health",
+    "backups": "Backups",
+    "maintenance": "Maintenance",
+    "alerts": "Firing alerts sensor",
+    "alert_ack": "Acknowledge alerts",
+    "approvals": "Approvals",
+    "approve": "Approve and deny",
+    "notify_updates": "Notify about updates",
+    "notify_alerts": "Notify about alerts",
+    "notify_approvals": "Notify about approvals",
+}
+
+_FEATURE_PREFIX = "feature_"
+
+
+def _clean_list(value: object) -> list[str]:
+    """Stripped, non-empty, de-duplicated strings of a list field, in order."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    seen: dict[str, None] = {}
+    for item in value:
+        if isinstance(item, str) and item.strip():
+            seen.setdefault(item.strip())
+    return list(seen)
+
+
+def _parse_phone_map(lines: list[str]) -> dict[str, str] | None:
+    """`target=user` lines to a dict; None if a line is not of that form."""
+    result: dict[str, str] = {}
+    for line in lines:
+        target, sep, user = line.partition("=")
+        if not sep or not target.strip() or not user.strip():
+            return None
+        result[target.strip()] = user.strip()
+    return result
+
+
+def _status_text(state: FeatureState, missing: frozenset[str], *, on: bool) -> str:
+    if state is FeatureState.MISSING:
+        return f"Unavailable: needs {', '.join(sorted(missing))}"
+    if state is FeatureState.NEEDS_SERVICE_ACCOUNT:
+        return "Unavailable: needs a service-account key"
+    if state is FeatureState.NEEDS_NEWER_MCHARBOR:
+        return "Unavailable: needs a newer McHarbor"
+    if state is FeatureState.NEEDS_TARGETS:
+        return "On, but waits for notify targets (set them in the next step)"
+    if not on:
+        return "Off"
+    if missing:
+        return f"On, read-only: needs {', '.join(sorted(missing))} to act"
+    return "On"
+
+
 class McHarborOptionsFlow(OptionsFlowWithReload):
-    """Environments, update-check interval, alert notifications and device removal."""
+    """Three steps, saved once at the end: what to follow, features, behaviour."""
+
+    def __init__(self) -> None:
+        self._perms: Permissions | None = None
+        self._env_choices: dict[str, str] = {}
+        self._snapshots: dict[str, Any] = {}
+        # Draft options built up step by step; written only when the last step is done.
+        self._draft: dict[str, Any] = {}
+
+    # ---- context ------------------------------------------------------
+
+    async def _load_context(self) -> None:
+        entry = self.config_entry
+        selected: list[str] = list(entry.options.get(CONF_ENVIRONMENTS, []))
+        runtime = entry.runtime_data if entry.state is ConfigEntryState.LOADED else None
+        if runtime is not None:
+            self._perms = runtime.permissions
+            self._snapshots = {
+                env_id: coordinator.data
+                for env_id, coordinator in runtime.environments.items()
+                if coordinator.data is not None
+            }
+        data = entry.data
+        try:
+            result = await validate_connection(
+                self.hass, data[CONF_URL], data[CONF_API_KEY], data[CONF_VERIFY_SSL]
+            )
+        except Exception as err:  # noqa: BLE001 - the form must still open
+            _LOGGER.debug("Could not list environments: %s", type(err).__name__)
+            self._env_choices = {env_id: env_id for env_id in selected}
+            return
+        self._perms = result.permissions
+        self._env_choices = _env_choices(result.environments)
+
+    def _counts(self, options: Mapping[str, Any]) -> tuple[str, str]:
+        """Devices and entities setup creates for these options; "?" when not known."""
+        if self._perms is None or not self._snapshots:
+            return "?", "?"
+        selection = Selection.from_options(options)
+        wanted = set(options.get(CONF_ENVIRONMENTS, []))
+        devices = entities = 0
+        for env_id, snapshot in self._snapshots.items():
+            if env_id not in wanted:
+                continue
+            enabled = entity_features(scoped_permissions(self._perms, env_id), options)
+            counts = estimate([snapshot], selection, enabled)
+            devices += counts.devices
+            entities += counts.entities
+        return str(devices), str(entities)
+
+    def _known_names(self, kind: str) -> list[str]:
+        names: set[str] = set()
+        for snapshot in self._snapshots.values():
+            if kind == CONF_STACKS:
+                names.update(snapshot.stacks)
+            else:
+                names.update(c.name for c in snapshot.containers.values())
+        return sorted(names)
+
+    # ---- step 1: what to follow ---------------------------------------
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        current = self.config_entry.options
-        selected: list[str] = list(current.get(CONF_ENVIRONMENTS, []))
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            if user_input[CONF_ENVIRONMENTS]:
-                return self.async_create_entry(data=user_input)
-            errors["base"] = "no_environments_selected"
-            selected = list(user_input[CONF_ENVIRONMENTS])
+        await self._load_context()
+        return await self.async_step_follow()
 
-        choices = await self._available_environments(selected)
+    async def async_step_follow(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        current = self.config_entry.options
+        errors: dict[str, str] = {}
+        values: Mapping[str, Any] = user_input if user_input is not None else current
+        selected = list(values.get(CONF_ENVIRONMENTS, []))
+        stacks = _clean_list(values.get(CONF_STACKS))
+        containers = _clean_list(values.get(CONF_CONTAINERS))
+        labels = _clean_list(values.get(CONF_LABELS))
+        if user_input is not None:
+            if not selected:
+                errors["base"] = "no_environments_selected"
+            elif any(parse_label(label) is None for label in labels):
+                errors[CONF_LABELS] = "invalid_label"
+            else:
+                self._draft = {
+                    CONF_ENVIRONMENTS: selected,
+                    CONF_STACKS: stacks,
+                    CONF_CONTAINERS: containers,
+                    CONF_LABELS: labels,
+                }
+                return await self.async_step_features()
+
+        choices = self._env_choices or {env_id: env_id for env_id in selected}
+
+        def names(kind: str, chosen: list[str]) -> SelectSelector:
+            return SelectSelector(
+                SelectSelectorConfig(
+                    options=sorted({*self._known_names(kind), *chosen}),
+                    multiple=True,
+                    custom_value=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
+            )
+
         schema = vol.Schema(
             {
                 vol.Required(
                     CONF_ENVIRONMENTS, default=[e for e in selected if e in choices]
                 ): cv.multi_select(choices),
+                vol.Optional(CONF_STACKS, default=stacks): names(CONF_STACKS, stacks),
+                vol.Optional(CONF_CONTAINERS, default=containers): names(
+                    CONF_CONTAINERS, containers
+                ),
+                vol.Optional(CONF_LABELS, default=labels): TextSelector(
+                    TextSelectorConfig(multiple=True)
+                ),
+            }
+        )
+        devices, entities = self._counts(current)
+        return self.async_show_form(
+            step_id="follow",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"devices": devices, "entities": entities},
+        )
+
+    # ---- step 2: features ---------------------------------------------
+
+    def _feature_rows(self, perms: Permissions) -> list[tuple[Feature, FeatureResult, bool]]:
+        """Each feature with its availability (ignoring the user's switch) and its switch."""
+        options = self.config_entry.options
+        all_on = {**options, CONF_FEATURES: {f.key: True for f in FEATURES}}
+        rows = []
+        for feature in FEATURES:
+            available = feature_state(feature.key, perms, all_on)
+            rows.append((feature, available, switched_on(feature.key, options)))
+        return rows
+
+    async def async_step_features(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        perms = self._perms
+        if perms is None:  # the key's permissions are unknown: keep the features as they are
+            return await self.async_step_behaviour()
+        rows = self._feature_rows(perms)
+        if user_input is not None:
+            chosen: dict[str, bool] = dict(self.config_entry.options.get(CONF_FEATURES) or {})
+            for feature, available, _on in rows:
+                field = _FEATURE_PREFIX + feature.key
+                if feature.toggle and available.state not in _UNAVAILABLE and field in user_input:
+                    chosen.pop(feature.key, None)
+                    if user_input[field] != feature.default:
+                        chosen[feature.key] = user_input[field]
+            self._draft[CONF_FEATURES] = chosen
+            return await self.async_step_behaviour()
+
+        options = self.config_entry.options
+        lines = []
+        fields: dict[Any, Any] = {}
+        for feature, available, on in rows:
+            current = feature_state(feature.key, perms, options)
+            if available.state in _UNAVAILABLE:
+                text = _status_text(available.state, available.missing, on=False)
+            elif current.state is FeatureState.OFF_BY_USER or not on:
+                text = "Off"
+            else:
+                text = _status_text(current.state, current.missing, on=True)
+            lines.append(f"- {_FEATURE_LABELS.get(feature.key, feature.key)}: {text}")
+            if feature.toggle and available.state not in _UNAVAILABLE:
+                fields[vol.Optional(_FEATURE_PREFIX + feature.key, default=on)] = bool
+        # What the saved features create for the selection from step 1.
+        draft = {**options, **self._draft, CONF_FEATURES: options.get(CONF_FEATURES) or {}}
+        devices, entities = self._counts(draft)
+        return self.async_show_form(
+            step_id="features",
+            data_schema=vol.Schema(fields),
+            description_placeholders={
+                "devices": devices,
+                "entities": entities,
+                "status": "\n".join(lines),
+            },
+        )
+
+    # ---- step 3: behaviour --------------------------------------------
+
+    def _notify_choices(self, *saved: list[str]) -> list[str]:
+        services = self.hass.services.async_services_for_domain("notify")
+        found = {f"notify.{name}" for name in services if name.startswith("mobile_app_")}
+        for chosen in saved:
+            found.update(chosen)
+        return sorted(found)
+
+    async def async_step_behaviour(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        current = self.config_entry.options
+        errors: dict[str, str] = {}
+        supports_on_behalf = self._perms is not None and features_supports_on_behalf(self._perms)
+        values: Mapping[str, Any] = user_input if user_input is not None else {}
+
+        def pick(key: str, default: Any) -> Any:
+            return values.get(key, current.get(key, default))
+
+        notify = _clean_list(pick(CONF_NOTIFY_TARGETS, []))
+        approvers = _clean_list(pick(CONF_APPROVER_TARGETS, []))
+        identity = pick(CONF_APPROVAL_IDENTITY, IDENTITY_BASIC)
+        saved_map = current.get(CONF_PHONE_MAP)
+        map_lines = (
+            _clean_list(values[CONF_PHONE_MAP])
+            if CONF_PHONE_MAP in values
+            else [f"{k}={v}" for k, v in saved_map.items()]
+            if isinstance(saved_map, Mapping)
+            else []
+        )
+
+        if user_input is not None:
+            phone_map = _parse_phone_map(map_lines)
+            if not set(approvers) <= set(notify):
+                errors[CONF_APPROVER_TARGETS] = "approvers_not_in_targets"
+            elif identity == IDENTITY_ON_BEHALF and not supports_on_behalf:
+                errors[CONF_APPROVAL_IDENTITY] = "on_behalf_unsupported"
+            elif phone_map is None:
+                errors[CONF_PHONE_MAP] = "invalid_phone_map"
+            elif identity != IDENTITY_BASIC and not (
+                approvers and all(target in phone_map for target in approvers)
+            ):
+                errors[CONF_PHONE_MAP] = "phone_map_required"
+            else:
+                options = {
+                    **current,
+                    **self._draft,
+                    CONF_UPDATE_INTERVAL_HOURS: pick(
+                        CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS
+                    ),
+                    CONF_ALERT_NOTIFICATIONS: pick(
+                        CONF_ALERT_NOTIFICATIONS, DEFAULT_ALERT_NOTIFICATIONS
+                    ),
+                    CONF_REMOVE_GONE_HOURS: pick(CONF_REMOVE_GONE_HOURS, DEFAULT_REMOVE_GONE_HOURS),
+                    CONF_ASSIST: pick(CONF_ASSIST, ASSIST_FOLLOW),
+                    CONF_NOTIFY_TARGETS: notify,
+                    CONF_APPROVER_TARGETS: approvers,
+                    CONF_UNLOCK_APPROVE: pick(CONF_UNLOCK_APPROVE, True),
+                    CONF_UNLOCK_INSTALL: pick(CONF_UNLOCK_INSTALL, True),
+                    CONF_APPROVAL_IDENTITY: identity,
+                    CONF_PHONE_MAP: phone_map,
+                }
+                options.setdefault(CONF_FEATURES, {})
+                return self.async_create_entry(data=options)
+
+        targets = self._notify_choices(notify, approvers)
+        identities = [
+            mode for mode in IDENTITY_MODES if mode != IDENTITY_ON_BEHALF or supports_on_behalf
+        ]
+
+        def targets_selector() -> SelectSelector:
+            return SelectSelector(
+                SelectSelectorConfig(options=targets, multiple=True, mode=SelectSelectorMode.LIST)
+            )
+
+        schema = vol.Schema(
+            {
                 vol.Required(
                     CONF_UPDATE_INTERVAL_HOURS,
-                    default=current.get(CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS),
+                    default=pick(CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS),
                 ): vol.All(
                     NumberSelector(
                         NumberSelectorConfig(
@@ -414,11 +756,11 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                 ),
                 vol.Required(
                     CONF_ALERT_NOTIFICATIONS,
-                    default=current.get(CONF_ALERT_NOTIFICATIONS, DEFAULT_ALERT_NOTIFICATIONS),
+                    default=pick(CONF_ALERT_NOTIFICATIONS, DEFAULT_ALERT_NOTIFICATIONS),
                 ): bool,
                 vol.Required(
                     CONF_REMOVE_GONE_HOURS,
-                    default=current.get(CONF_REMOVE_GONE_HOURS, DEFAULT_REMOVE_GONE_HOURS),
+                    default=pick(CONF_REMOVE_GONE_HOURS, DEFAULT_REMOVE_GONE_HOURS),
                 ): vol.All(
                     NumberSelector(
                         NumberSelectorConfig(
@@ -431,18 +773,33 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                     ),
                     vol.Coerce(int),
                 ),
+                vol.Required(CONF_ASSIST, default=pick(CONF_ASSIST, ASSIST_FOLLOW)): (
+                    SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(ASSIST_MODES),
+                            translation_key=CONF_ASSIST,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                ),
+                vol.Optional(CONF_NOTIFY_TARGETS, default=notify): targets_selector(),
+                vol.Optional(CONF_APPROVER_TARGETS, default=approvers): targets_selector(),
+                vol.Required(
+                    CONF_UNLOCK_APPROVE, default=pick(CONF_UNLOCK_APPROVE, True)
+                ): bool,
+                vol.Required(
+                    CONF_UNLOCK_INSTALL, default=pick(CONF_UNLOCK_INSTALL, True)
+                ): bool,
+                vol.Required(CONF_APPROVAL_IDENTITY, default=identity): SelectSelector(
+                    SelectSelectorConfig(
+                        options=identities,
+                        translation_key=CONF_APPROVAL_IDENTITY,
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(CONF_PHONE_MAP, default=map_lines): TextSelector(
+                    TextSelectorConfig(multiple=True)
+                ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
-
-    async def _available_environments(self, selected: list[str]) -> dict[str, str]:
-        """Environments the key can see now; falls back to the saved ones if unreachable."""
-        data = self.config_entry.data
-        try:
-            result = await validate_connection(
-                self.hass, data[CONF_URL], data[CONF_API_KEY], data[CONF_VERIFY_SSL]
-            )
-        except Exception as err:  # noqa: BLE001 - the form must still open
-            _LOGGER.debug("Could not list environments: %s", type(err).__name__)
-            return {env_id: env_id for env_id in selected}
-        return _env_choices(result.environments)
+        return self.async_show_form(step_id="behaviour", data_schema=schema, errors=errors)

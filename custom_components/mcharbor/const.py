@@ -31,6 +31,34 @@ CONF_STACKS = "stacks"
 CONF_CONTAINERS = "containers"
 CONF_LABELS = "labels"
 
+# Per-feature switches, {feature key: bool}; an absent key means the feature's default.
+CONF_FEATURES = "features"
+
+# How entities are exposed to voice assistants (hidden-by-integration default at creation).
+CONF_ASSIST = "assist"
+ASSIST_FOLLOW = "follow"
+ASSIST_HIDE_CONTROLS = "hide_controls"
+ASSIST_HIDE_ALL = "hide_all"
+ASSIST_MODES = (ASSIST_FOLLOW, ASSIST_HIDE_CONTROLS, ASSIST_HIDE_ALL)
+
+# Notify services ("notify.mobile_app_*") for alerts and updates, and the subset that may
+# approve.
+CONF_NOTIFY_TARGETS = "notify_targets"
+CONF_APPROVER_TARGETS = "approver_targets"
+
+# Phone unlock on the Approve and Install buttons of a notification (both on by default).
+CONF_UNLOCK_APPROVE = "unlock_approve"
+CONF_UNLOCK_INSTALL = "unlock_install"
+
+# Who McHarbor records as the approver, see spec section 10 (D2).
+CONF_APPROVAL_IDENTITY = "approval_identity"
+IDENTITY_BASIC = "basic"
+IDENTITY_PHONE_MAP = "phone_map"
+IDENTITY_ON_BEHALF = "on_behalf"
+IDENTITY_MODES = (IDENTITY_BASIC, IDENTITY_PHONE_MAP, IDENTITY_ON_BEHALF)
+# Notify target -> McHarbor user name.
+CONF_PHONE_MAP = "phone_map"
+
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
 MIN_UPDATE_INTERVAL_HOURS = 1
 DEFAULT_ALERT_NOTIFICATIONS = True

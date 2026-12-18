@@ -12,14 +12,14 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .api.models import Permissions
-from .const import REQUIRED_PERMISSIONS
+from .const import CONF_APPROVER_TARGETS, CONF_FEATURES, CONF_NOTIFY_TARGETS, REQUIRED_PERMISSIONS
 
 # Capability McHarbor announces in `Permissions.features` when it can decide an approval on
 # behalf of a named user.
 CAPABILITY_ON_BEHALF = "approvals.on_behalf"
 
 # Option key holding the per-feature switches, `{feature key: bool}`. Absent means default.
-OPTION_FEATURES = "features"
+OPTION_FEATURES = CONF_FEATURES
 
 _NONE: frozenset[str] = frozenset()
 
@@ -30,6 +30,8 @@ class FeatureState(StrEnum):
     MISSING = "missing"
     NEEDS_SERVICE_ACCOUNT = "needs_service_account"
     NEEDS_NEWER_MCHARBOR = "needs_newer_mcharbor"
+    # A notify feature that is switched on but has no target to send to yet.
+    NEEDS_TARGETS = "needs_targets"
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,8 @@ class Feature:
     toggle: bool = True
     # Key of a feature this one builds on; it is on only while that one is on.
     requires: str | None = None
+    # Option holding a list of notify targets; the feature is on only when it has one.
+    needs_targets: str | None = None
 
 
 def _s(*perms: str) -> frozenset[str]:
@@ -101,9 +105,18 @@ FEATURES: tuple[Feature, ...] = (
         needs_service=True,
         default=False,
     ),
-    Feature("notify_updates", requires="updates", default=False),
-    Feature("notify_alerts", requires="alerts", default=False),
-    Feature("notify_approvals", requires="approvals", default=False),
+    Feature(
+        "notify_updates", requires="updates", default=False, needs_targets=CONF_NOTIFY_TARGETS
+    ),
+    Feature(
+        "notify_alerts", requires="alerts", default=False, needs_targets=CONF_NOTIFY_TARGETS
+    ),
+    Feature(
+        "notify_approvals",
+        requires="approvals",
+        default=False,
+        needs_targets=CONF_APPROVER_TARGETS,
+    ),
 )
 
 _BY_KEY: dict[str, Feature] = {f.key: f for f in FEATURES}
@@ -136,6 +149,24 @@ def _switched_on(feature: Feature, options: Mapping) -> bool:
     return feature.default
 
 
+def _has_targets(options: Mapping, key: str) -> bool:
+    """True if the option `key` is a list holding at least one non-blank string."""
+    value = options.get(key)
+    if not isinstance(value, (list, tuple)):
+        return False
+    return any(isinstance(item, str) and item.strip() for item in value)
+
+
+def switched_on(key: str, options: Mapping) -> bool:
+    """True if the user's own switch (or the default) has feature `key` on.
+
+    Unlike `feature_state` this ignores permissions and the feature it builds on, so the
+    options flow can show the toggle as the user last set it. Raises KeyError for an
+    unknown key.
+    """
+    return _switched_on(_BY_KEY[key], options)
+
+
 def evaluate(feature: Feature, perms: Permissions, options: Mapping) -> FeatureResult:
     """State of one feature row for this key and these options."""
     if not _switched_on(feature, options):
@@ -157,6 +188,8 @@ def evaluate(feature: Feature, perms: Permissions, options: Mapping) -> FeatureR
     lacking_write = frozenset(p for p in feature.write if not _held(perms, p))
     if lacking_write and not feature.write_optional:
         return FeatureResult(FeatureState.MISSING, lacking_write)
+    if feature.needs_targets is not None and not _has_targets(options, feature.needs_targets):
+        return FeatureResult(FeatureState.NEEDS_TARGETS)
     return FeatureResult(FeatureState.ON, lacking_write)
 
 

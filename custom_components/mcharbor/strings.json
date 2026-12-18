@@ -163,22 +163,97 @@
   },
   "options": {
     "step": {
-      "init": {
-        "title": "McHarbor options",
+      "follow": {
+        "title": "What to follow (1 of 3)",
+        "description": "Choose what Home Assistant follows. Leave stacks, containers and labels empty to follow everything. A container is followed when its stack or its name is listed, or when one of its labels matches. A stack is followed when it is listed or one of its containers is followed. Write labels as key=value.\n\nNow: {devices} devices, {entities} entities.",
         "data": {
           "environments": "Environments",
+          "stacks": "Stacks",
+          "containers": "Containers",
+          "labels": "Labels"
+        },
+        "data_description": {
+          "stacks": "Stack names. Type a name to add one that is not listed.",
+          "containers": "Container names. Type a name to add one that is not listed.",
+          "labels": "One key=value per entry, for example com.example.team=media."
+        }
+      },
+      "features": {
+        "title": "Features (2 of 3)",
+        "description": "Your selection: {devices} devices, about {entities} entities.\n\n{status}\n\nSwitch features on or off below. A feature that the API key or McHarbor cannot support has no switch. Close this dialog to discard your changes.",
+        "data": {
+          "feature_host": "Host sensors",
+          "feature_updates": "Update entities",
+          "feature_stack_control": "Stack switches and buttons",
+          "feature_container_control": "Container switches and buttons",
+          "feature_follow_through": "Follow-through on held actions",
+          "feature_health": "Container health",
+          "feature_backups": "Backups",
+          "feature_maintenance": "Maintenance",
+          "feature_alerts": "Firing alerts sensor",
+          "feature_alert_ack": "Acknowledge alerts",
+          "feature_approvals": "Approvals",
+          "feature_approve": "Approve and deny",
+          "feature_notify_updates": "Notify about updates",
+          "feature_notify_alerts": "Notify about alerts",
+          "feature_notify_approvals": "Notify about approvals"
+        },
+        "data_description": {
+          "feature_notify_updates": "Needs notify targets, which you choose in the next step.",
+          "feature_notify_alerts": "Needs notify targets, which you choose in the next step.",
+          "feature_notify_approvals": "Needs approver targets, which you choose in the next step."
+        }
+      },
+      "behaviour": {
+        "title": "Behaviour (3 of 3)",
+        "data": {
           "update_interval_hours": "Update check interval (hours)",
           "alert_notifications": "Alert notifications",
-          "remove_gone_hours": "Remove devices of deleted containers and stacks after (hours)"
+          "remove_gone_hours": "Remove devices of deleted containers and stacks after (hours)",
+          "assist": "Voice assistants and AI",
+          "notify_targets": "Notify targets",
+          "approver_targets": "Approver targets",
+          "unlock_approve": "Phone unlock for Approve",
+          "unlock_install": "Phone unlock for Install",
+          "approval_identity": "Who McHarbor records as approver",
+          "phone_map": "Phone to McHarbor user"
         },
         "data_description": {
           "update_interval_hours": "How often to check for image updates. Minimum 1 hour.",
-          "remove_gone_hours": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many hours. 0 never removes it; you can still delete it yourself from the device page."
+          "remove_gone_hours": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many hours. 0 never removes it; you can still delete it yourself from the device page.",
+          "assist": "Follow Home Assistant leaves it to Home Assistant, which exposes new switches to voice by default. Hide controls keeps switches, buttons and updates away from voice and AI. Hide everything keeps every McHarbor entity away. This only affects entities created after you change it; existing entities keep their exposure.",
+          "notify_targets": "Phones that get alert and update notifications (notify.mobile_app_* services).",
+          "approver_targets": "Phones that may approve or deny. Must be among the notify targets.",
+          "unlock_approve": "Ask for the phone to be unlocked before Approve works.",
+          "unlock_install": "Ask for the phone to be unlocked before Install works.",
+          "approval_identity": "Basic: the note names the Home Assistant user. Phone map: the note names the McHarbor user linked to the phone, and Approve is hidden on the requester's own phone. On behalf: McHarbor decides as that user (needs a McHarbor that supports it).",
+          "phone_map": "One notify.mobile_app_name=McHarbor user per entry. Needed for Phone map and On behalf, for every approver target."
         }
       }
     },
     "error": {
-      "no_environments_selected": "Select at least one environment."
+      "no_environments_selected": "Select at least one environment.",
+      "invalid_label": "Write each label as key=value.",
+      "invalid_phone_map": "Write each entry as notify.mobile_app_name=McHarbor user.",
+      "phone_map_required": "Phone map and On behalf need a McHarbor user for every approver target.",
+      "approvers_not_in_targets": "Every approver target must also be a notify target.",
+      "on_behalf_unsupported": "This McHarbor cannot decide on behalf of a user."
+    }
+  },
+  "selector": {
+    "assist": {
+      "options": {
+        "follow": "Follow Home Assistant",
+        "hide_controls": "Hide controls from voice and AI",
+        "hide_all": "Hide everything"
+      }
+    },
+    "approval_identity": {
+      "options": {
+        "basic": "Basic",
+        "phone_map": "Phone map",
+        "on_behalf": "On behalf"
+      }
     }
   }
 }

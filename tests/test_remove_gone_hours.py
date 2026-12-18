@@ -120,7 +120,14 @@ async def test_options_form_offers_hours_with_max_8760(hass, mock_client):
     await hass.async_block_till_done()
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["step_id"] == "follow"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_ENVIRONMENTS: ["1"]}
+    )
+    assert result["step_id"] == "features"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "behaviour"
     keys = {str(k): k for k in result["data_schema"].schema}
     assert HOURS in keys
     assert DAYS not in keys
@@ -132,8 +139,7 @@ async def test_options_form_offers_hours_with_max_8760(hass, mock_client):
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        {CONF_ENVIRONMENTS: ["1"], "update_interval_hours": 6, "alert_notifications": True,
-         HOURS: 8760},
+        {"update_interval_hours": 6, "alert_notifications": True, HOURS: 8760},
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[HOURS] == 8760

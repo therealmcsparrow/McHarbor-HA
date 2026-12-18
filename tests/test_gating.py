@@ -347,3 +347,40 @@ def _estimate_all(entry):
 async def test_estimate_matches_setup_with_controls_off(hass):
     entry = await _setup_full(hass, _two_stack_client(), **_features(container_control=False))
     assert _estimate(entry).entities == len(_entities(hass, entry))
+
+
+HOST_SENSORS = {
+    f"sensor|inst-1_1_{key}"
+    for key in (
+        "docker_version", "host_cpu", "host_disk", "host_disk_used", "host_load_1",
+        "host_load_15", "host_load_5", "host_memory", "host_memory_used", "last_boot",
+        "operating_system",
+    )
+}
+
+
+async def test_host_feature_off_removes_host_sensors(hass):
+    entry = await _setup_full(hass, **_features(host=False))
+    assert _entities(hass, entry) == MAIN_ENTITIES - HOST_SENSORS
+
+
+async def test_alerts_feature_off_removes_firing_alerts_sensor(hass):
+    entry = await _setup_full(hass, **_features(alerts=False))
+    assert _entities(hass, entry) == MAIN_ENTITIES - {"sensor|inst-1_1_firing_alerts"}
+
+
+async def test_estimate_matches_setup_with_sensor_features_off(hass):
+    entry = await _setup_full(
+        hass, _two_stack_client(), **_features(host=False, alerts=False)
+    )
+    counts = _estimate(entry)
+    assert counts.entities == len(_entities(hass, entry))
+    assert counts.devices == len(_device_ids(hass, entry)) - 1
+    assert counts.entities < _estimate_all_on(entry)
+
+
+def _estimate_all_on(entry):
+    data = entry.runtime_data
+    return estimate(
+        (c.data for c in data.environments.values()), Selection(), entity_features(FULL, {})
+    ).entities

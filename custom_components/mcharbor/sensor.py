@@ -25,6 +25,7 @@ from .alerts import AlertsCoordinator
 from .api.models import AlertEvent, Container, Stack
 from .coordinator import EnvironmentCoordinator, EnvironmentData, HostCoordinator, HostData
 from .entity import McHarborEntity, environment_device, track_new_objects
+from .features import entity_features, scoped_permissions
 
 PARALLEL_UPDATES = 0
 
@@ -53,10 +54,11 @@ async def async_setup_entry(
             EnvironmentCountSensor(coordinator, device, description)
             for description in COUNT_SENSORS
         )
-        if (host := data.hosts.get(env_id)) is not None:
+        enabled = entity_features(scoped_permissions(data.permissions, env_id), entry.options)
+        if "host" in enabled and (host := data.hosts.get(env_id)) is not None:
             async_add_entities(HostSensor(host, device, desc) for desc in HOST_SENSORS)
             async_add_entities([HostLastBootSensor(host, device)])
-        if data.alerts is not None:
+        if "alerts" in enabled and data.alerts is not None:
             async_add_entities(
                 [
                     FiringAlertsSensor(

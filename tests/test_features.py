@@ -178,12 +178,41 @@ def test_core_missing_required_permission():
 
 def test_notify_follows_its_base_feature():
     perms = _perms(CORE | {"updates.view"})
-    assert feature_state("notify_updates", perms, _on("notify_updates")).state is FeatureState.ON
+    with_targets = {**_on("notify_updates"), "notify_targets": ["notify.mobile_app_pixel"]}
+    assert feature_state("notify_updates", perms, with_targets).state is FeatureState.ON
     base_off = {"features": {"notify_updates": True, "updates": False}}
     assert feature_state("notify_updates", perms, base_off).state is FeatureState.OFF_BY_USER
     no_perm = feature_state("notify_updates", _perms(CORE), _on("notify_updates"))
     assert no_perm.state is FeatureState.MISSING
     assert no_perm.missing == frozenset({"updates.view"})
+
+
+NOTIFY_ROWS = {
+    # feature: (targets option it needs, permission of its base feature)
+    "notify_updates": ("notify_targets", "updates.view"),
+    "notify_alerts": ("notify_targets", "alerts.view"),
+    "notify_approvals": ("approver_targets", "approvals.view"),
+}
+
+
+@pytest.mark.parametrize("key", sorted(NOTIFY_ROWS))
+def test_notify_features_need_targets(key):
+    option, perm = NOTIFY_ROWS[key]
+    other = "approver_targets" if option == "notify_targets" else "notify_targets"
+    perms = _perms(CORE | {perm})
+    target = ["notify.mobile_app_pixel"]
+
+    def state(**extra):
+        return feature_state(key, perms, {**_on(key), **extra}).state
+
+    assert state() is FeatureState.NEEDS_TARGETS
+    assert state(**{option: []}) is FeatureState.NEEDS_TARGETS
+    assert state(**{option: [" "]}) is FeatureState.NEEDS_TARGETS
+    assert state(**{option: "notify.mobile_app_pixel"}) is FeatureState.NEEDS_TARGETS
+    assert state(**{other: target}) is FeatureState.NEEDS_TARGETS  # the other list does not count
+    assert state(**{option: target}) is FeatureState.ON
+    assert key not in features.entity_features(perms, _on(key))
+    assert key in features.entity_features(perms, {**_on(key), option: target})
 
 
 def test_needs_newer_mcharbor_when_capability_absent():
