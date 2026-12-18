@@ -15,7 +15,6 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import McHarborConfigEntry
 from .actions import (
     PERM_CONTAINERS,
-    PERM_STACKS,
     ContainerControl,
     StackControl,
     action_failed,
@@ -25,6 +24,7 @@ from .api.models import Container
 from .const import DOMAIN
 from .coordinator import EnvironmentCoordinator
 from .entity import McHarborEntity, environment_device, track_new_objects
+from .features import entity_features, scoped_permissions
 
 PARALLEL_UPDATES = 0
 
@@ -52,8 +52,9 @@ async def async_setup_entry(
 ) -> None:
     data = entry.runtime_data
     for env_id, coordinator in data.environments.items():
-        can_stacks = data.permissions.has(PERM_STACKS, env_id)
-        can_containers = data.permissions.has(PERM_CONTAINERS, env_id)
+        enabled = entity_features(scoped_permissions(data.permissions, env_id), entry.options)
+        can_stacks = "stack_control" in enabled
+        can_containers = "container_control" in enabled
         if not (can_stacks or can_containers):
             continue
         if can_containers:

@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .api.models import Container, Environment, Stack
 from .const import DOMAIN
 from .coordinator import EnvironmentCoordinator
+from .filters import Selection, follows_container, follows_stack
 
 if TYPE_CHECKING:
     from . import McHarborConfigEntry, McHarborData
@@ -128,8 +129,11 @@ def track_new_objects(
 
     The factories return the entities for one object, or None to skip it for now
     (it is looked at again on the next update). Containers seen before their stack
-    are moved under the stack device once it exists.
+    are moved under the stack device once it exists. Stacks and containers the include
+    filters do not follow get no device and no entities; environment entities are not
+    created here and are never filtered.
     """
+    selection = Selection.from_options(entry.options)
     seen: set[str] = set()
     under_stack: set[str] = set()  # containers already confirmed under their stack
     devices = dr.async_get(hass)
@@ -157,7 +161,10 @@ def track_new_objects(
             return
         new: list[McHarborEntity] = []
         # Stacks first so a container's parent device exists when it is registered.
+        containers = list(snapshot.containers.values())
         for name, stack in snapshot.stacks.items():
+            if not follows_stack(selection, name, containers):
+                continue
             if (key := f"stack:{name}") not in seen:
                 device = stack_device(data, env_id, stack)
                 # Register now so containers of this stack resolve their parent below.
@@ -166,6 +173,8 @@ def track_new_objects(
                     seen.add(key)
                     new.extend(created)
         for name, container in snapshot.containers.items():
+            if not follows_container(selection, container):
+                continue
             if (key := f"container:{name}") not in seen:
                 device = container_device(data, env_id, container)
                 if (created := container_entities(device, container)) is not None:

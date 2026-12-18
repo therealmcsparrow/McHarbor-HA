@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .api.models import is_transient_name
 from .const import DOMAIN
+from .filters import Selection, follows_container, follows_stack
 
 if TYPE_CHECKING:
     from . import McHarborConfigEntry, McHarborData
@@ -79,6 +80,45 @@ def remove_transient_devices(
         found = container_name(data, device)
         if found is not None and is_transient_name(found[1]):
             registry.async_remove_device(device.id)
+
+
+def remove_unfollowed_devices(
+    registry: dr.DeviceRegistry, entry: McHarborConfigEntry, data: McHarborData
+) -> None:
+    """Drop container and stack devices the include filters no longer follow.
+
+    Runs at setup, so a changed selection takes effect on reload. A device is judged only
+    when McHarbor still has its object and the environment was read: one that is gone is
+    left to `GoneDeviceRemover`, and an unreadable environment is never judged. A stack
+    device is dropped only when no environment follows it.
+    """
+    selection = Selection.from_options(entry.options)
+    if selection.is_empty:
+        return
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        if (found := container_name(data, device)) is not None:
+            env_id, name = found
+            snapshot = data.environments[env_id].data
+            container = snapshot.containers.get(name) if snapshot is not None else None
+            if container is not None and not follows_container(selection, container):
+                registry.async_remove_device(device.id)
+        elif (stack := stack_name(data, device)) is not None:
+            if _stack_unfollowed(data, selection, stack):
+                registry.async_remove_device(device.id)
+
+
+def _stack_unfollowed(data: McHarborData, selection: Selection, stack: str) -> bool:
+    """True if every environment was read, one has the stack, and none follows it."""
+    present = False
+    for coordinator in data.environments.values():
+        snapshot = coordinator.data
+        if snapshot is None:
+            return False
+        if stack in snapshot.stacks:
+            present = True
+            if follows_stack(selection, stack, snapshot.containers.values()):
+                return False
+    return present
 
 
 def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:

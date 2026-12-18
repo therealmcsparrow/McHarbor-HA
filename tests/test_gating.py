@@ -8,11 +8,14 @@ from pathlib import Path
 
 from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.mcharbor.api.errors import McHarborConnectionError
 from custom_components.mcharbor.api.models import Permissions
-from custom_components.mcharbor.const import DOMAIN
+from custom_components.mcharbor.const import CONF_CONTAINERS, CONF_STACKS, DOMAIN
+from custom_components.mcharbor.features import OPTION_FEATURES, entity_features
+from custom_components.mcharbor.filters import Selection, estimate
 from tests._setup import IID, container, env, make_client, make_entry, result, setup, stack
 
 MANAGE_ALL = Permissions(
@@ -117,3 +120,230 @@ async def test_runtime_client_sends_versioned_user_agent(hass):
     handles = await setup(hass, entry, make_client())
     kwargs = handles.client_cls.call_args.kwargs
     assert kwargs["user_agent"] == f"HomeAssistant-McHarbor/{manifest['version']}"
+
+
+# ---- features and include filters -----------------------------------------------------
+
+FULL = Permissions(
+    permissions=frozenset(
+        {"environments.view", "containers.view", "stacks.view", "events.view", "host.view",
+         "updates.view", "stacks.manage", "containers.manage", "account.self.manage",
+         "alerts.view"}
+    ),
+    wildcard=False,
+)
+
+# Every mcharbor entity on origin/main for the standard fixture (one managed stack "media"
+# with the container "plex", a container "standalone" without a stack) and a full key.
+MAIN_ENTITIES = frozenset(
+    {
+        "binary_sensor|inst-1_1_connected",
+        "button|inst-1_1_container_plex_restart",
+        "button|inst-1_1_container_standalone_restart",
+        "button|inst-1_1_restart_all_containers",
+        "button|inst-1_1_start_all_containers",
+        "button|inst-1_1_stop_all_containers",
+        "button|inst-1_stack_media_restart",
+        "sensor|inst-1_1_container_plex_cpu",
+        "sensor|inst-1_1_container_plex_memory",
+        "sensor|inst-1_1_container_plex_state",
+        "sensor|inst-1_1_container_standalone_cpu",
+        "sensor|inst-1_1_container_standalone_memory",
+        "sensor|inst-1_1_container_standalone_state",
+        "sensor|inst-1_1_containers_paused",
+        "sensor|inst-1_1_containers_running",
+        "sensor|inst-1_1_containers_stopped",
+        "sensor|inst-1_1_containers_total",
+        "sensor|inst-1_1_docker_version",
+        "sensor|inst-1_1_firing_alerts",
+        "sensor|inst-1_1_host_cpu",
+        "sensor|inst-1_1_host_disk",
+        "sensor|inst-1_1_host_disk_used",
+        "sensor|inst-1_1_host_load_1",
+        "sensor|inst-1_1_host_load_15",
+        "sensor|inst-1_1_host_load_5",
+        "sensor|inst-1_1_host_memory",
+        "sensor|inst-1_1_host_memory_used",
+        "sensor|inst-1_1_last_boot",
+        "sensor|inst-1_1_operating_system",
+        "sensor|inst-1_1_stacks_total",
+        "sensor|inst-1_stack_media_status",
+        "switch|inst-1_1_container_plex_running",
+        "switch|inst-1_1_container_standalone_running",
+        "switch|inst-1_stack_media_running",
+        "update|inst-1_1_container_plex_update",
+        "update|inst-1_1_container_standalone_update",
+        "update|inst-1_stack_media_update",
+    }
+)
+
+
+def _managed(name="media", env_id="1"):
+    return replace(stack(name), environment_id=env_id, type="managed")
+
+
+def _full_client(stacks=None, containers=None):
+    return make_client(
+        stacks=stacks if stacks is not None else [_managed()], containers=containers
+    )
+
+
+def _entities(hass, entry):
+    registry = er.async_get(hass)
+    return {
+        f"{e.domain}|{e.unique_id}"
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+
+
+def _device_ids(hass, entry):
+    return {
+        ident
+        for device in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        for domain, ident in device.identifiers
+        if domain == DOMAIN
+    }
+
+
+def _features(**states):
+    return {OPTION_FEATURES: states}
+
+
+async def _setup_full(hass, client=None, **options):
+    entry = make_entry(**options)
+    await setup(hass, entry, client or _full_client(), validation=result(perms=FULL))
+    return entry
+
+
+async def test_default_options_same_entities_as_before(hass):
+    entry = await _setup_full(hass)
+    assert _entities(hass, entry) == MAIN_ENTITIES
+
+
+async def test_feature_off_removes_controls(hass):
+    entry = await _setup_full(hass, **_features(stack_control=False, container_control=False))
+    kinds = {e.split("|")[0] for e in _entities(hass, entry)}
+    assert "switch" not in kinds
+    assert "button" not in kinds  # restart buttons and the bulk buttons
+    assert _entities(hass, entry) == {
+        e for e in MAIN_ENTITIES if e.split("|")[0] not in ("switch", "button")
+    }
+
+
+async def test_container_control_off_keeps_stack_controls(hass):
+    entry = await _setup_full(hass, **_features(container_control=False))
+    entities = _entities(hass, entry)
+    assert "switch|inst-1_stack_media_running" in entities
+    assert "button|inst-1_stack_media_restart" in entities
+    assert not {e for e in entities if "container_" in e and e.startswith(("switch", "button"))}
+    assert "button|inst-1_1_stop_all_containers" not in entities
+
+
+async def test_update_install_follows_control_features(hass):
+    both_off = await _setup_full(hass, **_features(stack_control=False, container_control=False))
+    for entity_id in ("update.media_update",):
+        state = hass.states.get(entity_id)
+        assert state is not None  # the updates feature itself stays on
+        assert not state.attributes["supported_features"] & UpdateEntityFeature.INSTALL
+    assert "update|inst-1_1_container_plex_update" in _entities(hass, both_off)
+
+
+async def test_update_install_per_control_feature(hass):
+    await _setup_full(hass, **_features(container_control=False))
+    assert hass.states.get("update.media_update").attributes[
+        "supported_features"
+    ] & UpdateEntityFeature.INSTALL
+
+
+async def test_updates_feature_off_removes_update_entities(hass):
+    entry = await _setup_full(hass, **_features(updates=False))
+    assert not {e for e in _entities(hass, entry) if e.startswith("update|")}
+    assert "switch|inst-1_stack_media_running" in _entities(hass, entry)
+
+
+async def test_read_only_key_creates_no_controls(hass):
+    view_only = replace(FULL, permissions=FULL.permissions - {"stacks.manage", "containers.manage"})
+    entry = make_entry()
+    await setup(hass, entry, _full_client(), validation=result(perms=view_only))
+    kinds = {e.split("|")[0] for e in _entities(hass, entry)}
+    assert not kinds & {"switch", "button"}
+
+
+TWO_STACKS = [_managed("media"), _managed("other")]
+TWO_STACK_CONTAINERS = [
+    container("plex", stack="media"),
+    container("redis", stack="other"),
+    container("standalone", stack=None),
+]
+
+
+def _two_stack_client():
+    return _full_client(stacks=TWO_STACKS, containers=TWO_STACK_CONTAINERS)
+
+
+async def test_unfollowed_stack_creates_no_devices(hass):
+    entry = await _setup_full(hass, _two_stack_client(), **{CONF_STACKS: ["media"]})
+    devices = _device_ids(hass, entry)
+    assert f"{IID}_stack_media" in devices
+    assert f"{IID}_1_container_plex" in devices
+    assert f"{IID}_stack_other" not in devices
+    assert f"{IID}_1_container_redis" not in devices
+    # Not in the stack, not named: not followed either.
+    assert f"{IID}_1_container_standalone" not in devices
+    assert not {e for e in _entities(hass, entry) if "other" in e or "redis" in e}
+
+
+async def test_container_selection_creates_its_stack_device(hass):
+    entry = await _setup_full(hass, _two_stack_client(), **{CONF_CONTAINERS: ["redis"]})
+    devices = _device_ids(hass, entry)
+    assert f"{IID}_1_container_redis" in devices
+    assert f"{IID}_stack_other" in devices
+    assert f"{IID}_stack_media" not in devices
+    assert f"{IID}_1_container_plex" not in devices
+
+
+async def test_environment_entities_ignore_filters(hass):
+    entry = await _setup_full(hass, _two_stack_client(), **{CONF_STACKS: ["nothing-matches"]})
+    devices = _device_ids(hass, entry)
+    assert devices == {IID, f"{IID}_1"}
+    entities = _entities(hass, entry)
+    assert not {e for e in entities if "_container_" in e or "_stack_" in e}
+    assert "binary_sensor|inst-1_1_connected" in entities
+    assert "sensor|inst-1_1_host_cpu" in entities
+    assert "button|inst-1_1_restart_all_containers" in entities
+
+
+def _estimate(entry, perms=FULL):
+    data = entry.runtime_data
+    sel = Selection.from_options(entry.options)
+    enabled = entity_features(perms, entry.options)
+    return estimate((c.data for c in data.environments.values()), sel, enabled)
+
+
+async def test_estimate_matches_setup_default(hass):
+    entry = await _setup_full(hass, _two_stack_client())
+    counts = _estimate(entry)
+    assert counts.entities == len(_entities(hass, entry))
+    assert counts.devices == len(_device_ids(hass, entry)) - 1  # the instance device
+
+
+async def test_estimate_matches_setup_one_stack(hass):
+    entry = await _setup_full(hass, _two_stack_client(), **{CONF_STACKS: ["media"]})
+    counts = _estimate(entry)
+    assert counts.entities == len(_entities(hass, entry))
+    assert counts.devices == len(_device_ids(hass, entry)) - 1
+    assert counts.entities < _estimate_all(entry)
+
+
+def _estimate_all(entry):
+    """Entities if nothing were filtered out."""
+    data = entry.runtime_data
+    enabled = entity_features(FULL, entry.options)
+    return estimate(
+        (c.data for c in data.environments.values()), Selection(), enabled
+    ).entities
+
+
+async def test_estimate_matches_setup_with_controls_off(hass):
+    entry = await _setup_full(hass, _two_stack_client(), **_features(container_control=False))
+    assert _estimate(entry).entities == len(_entities(hass, entry))

@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from custom_components.mcharbor.const import CONF_REMOVE_GONE_HOURS, DOMAIN
-from tests._setup import IID, make_client, make_entry, setup
+from custom_components.mcharbor.api.errors import McHarborConnectionError
+from custom_components.mcharbor.const import (
+    CONF_CONTAINERS,
+    CONF_REMOVE_GONE_HOURS,
+    CONF_STACKS,
+    DOMAIN,
+)
+from tests._setup import IID, container, make_client, make_entry, patched, setup, stack
 
 GONE_STACK = f"{IID}_stack_gone"
 GONE_CONTAINER = f"{IID}_1_container_gone"
@@ -126,3 +134,72 @@ async def test_turning_it_off_forgets_the_times(hass, hass_storage):
     }
     await setup(hass, entry, make_client())
     assert _store_key(entry) not in hass_storage
+
+
+# ---- devices no longer followed ---------------------------------------------------------
+
+
+def _two_stacks():
+    return make_client(
+        stacks=[replace(stack(n), type="managed") for n in ("media", "other")],
+        containers=[container("plex", stack="media"), container("redis", stack="other")],
+    )
+
+
+async def _reload_with(hass, entry, client, **options):
+    hass.config_entries.async_update_entry(entry, options={**entry.options, **options})
+    with patched(client):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_cleanup_removes_devices_no_longer_followed(hass):
+    entry = make_entry()
+    client = _two_stacks()
+    await setup(hass, entry, client)
+    for ident in (f"{IID}_stack_other", f"{IID}_1_container_redis"):
+        assert _device(hass, entry, ident) is not None
+
+    await _reload_with(hass, entry, client, **{CONF_STACKS: ["media"]})
+
+    for ident in (f"{IID}_stack_other", f"{IID}_1_container_redis"):
+        assert _device(hass, entry, ident) is None
+    for ident in (f"{IID}_stack_media", f"{IID}_1_container_plex", f"{IID}_1", IID):
+        assert _device(hass, entry, ident) is not None
+    registry = er.async_get(hass)
+    assert not [
+        e for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if "other" in e.unique_id or "redis" in e.unique_id
+    ]
+
+
+async def test_cleanup_keeps_a_stack_followed_through_a_container(hass):
+    entry = make_entry()
+    client = _two_stacks()
+    await setup(hass, entry, client)
+    await _reload_with(hass, entry, client, **{CONF_CONTAINERS: ["redis"]})
+    assert _device(hass, entry, f"{IID}_stack_other") is not None
+    assert _device(hass, entry, f"{IID}_1_container_redis") is not None
+    assert _device(hass, entry, f"{IID}_stack_media") is None
+    assert _device(hass, entry, f"{IID}_1_container_plex") is None
+
+
+async def test_cleanup_leaves_devices_of_unread_environments(hass):
+    entry = make_entry()
+    client = _two_stacks()
+    await setup(hass, entry, client)
+    client.get_containers.side_effect = McHarborConnectionError("down")
+    client.get_stacks.side_effect = McHarborConnectionError("down")
+    await _reload_with(hass, entry, client, **{CONF_STACKS: ["media"]})
+    # Nothing could be read, so nothing is judged.
+    assert _device(hass, entry, f"{IID}_stack_other") is not None
+    assert _device(hass, entry, f"{IID}_1_container_redis") is not None
+
+
+async def test_cleanup_leaves_gone_devices_to_the_gone_remover(hass):
+    entry = make_entry(**{CONF_STACKS: ["media"]})
+    entry.add_to_hass(hass)
+    _register(hass, entry, GONE_STACK, GONE_CONTAINER)
+    await setup(hass, entry, _two_stacks())
+    assert _device(hass, entry, GONE_STACK) is not None
+    assert _device(hass, entry, GONE_CONTAINER) is not None

@@ -8,7 +8,7 @@ permissions no feature uses (`unused_permissions`).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .api.models import Permissions
@@ -163,6 +163,45 @@ def evaluate(feature: Feature, perms: Permissions, options: Mapping) -> FeatureR
 def feature_state(key: str, perms: Permissions, options: Mapping) -> FeatureResult:
     """State of the feature `key`; raises KeyError for an unknown key."""
     return evaluate(_BY_KEY[key], perms, options)
+
+
+def can_act(result: FeatureResult) -> bool:
+    """True if the feature is on and the key holds every write permission it needs.
+
+    The one rule for controls: a read-only degrade creates no switches and buttons.
+    """
+    return result.on and not result.missing
+
+
+def scoped_permissions(perms: Permissions, env_id: str) -> Permissions:
+    """The permissions as they hold in one environment: global ones plus that scope only."""
+    scoped = perms.environments.get(env_id)
+    return replace(perms, environments={} if scoped is None else {env_id: scoped})
+
+
+def entity_features(perms: Permissions, options: Mapping) -> frozenset[str]:
+    """Keys of the features whose entities are created for this key and these options.
+
+    Platforms call it with the permissions of one environment (`scoped_permissions`), and
+    the options flow's count (`filters.estimate`) calls it with the key's permissions, so
+    both use one rule:
+    - `stack_control` and `container_control` count only when the key can act on them;
+    - `updates` counts unless the user switched it off. Without `updates.view` the update
+      entities still exist today (their checks report an error), and that stays;
+    - every other feature counts when it is on.
+    """
+    enabled: set[str] = set()
+    for feature in FEATURES:
+        result = evaluate(feature, perms, options)
+        if feature.key in ("stack_control", "container_control"):
+            if can_act(result):
+                enabled.add(feature.key)
+        elif feature.key == "updates":
+            if result.state is not FeatureState.OFF_BY_USER:
+                enabled.add(feature.key)
+        elif result.on:
+            enabled.add(feature.key)
+    return frozenset(enabled)
 
 
 def _used_by(feature: Feature, perms: Permissions) -> frozenset[str]:

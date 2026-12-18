@@ -23,6 +23,7 @@ from .cleanup import (
     async_remove_gone_store,
     gone,
     remove_transient_devices,
+    remove_unfollowed_devices,
 )
 from .config_flow import (
     CannotConnect,
@@ -281,6 +282,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
                 config_entry_id=entry.entry_id, **environment_device(data, environment)
             )
         remove_transient_devices(device_registry, entry, data)
+        remove_unfollowed_devices(device_registry, entry, data)
         if hours := _remove_gone_hours(entry):
             remover = GoneDeviceRemover(hass, entry, data, timedelta(hours=hours))
             await remover.async_load()
