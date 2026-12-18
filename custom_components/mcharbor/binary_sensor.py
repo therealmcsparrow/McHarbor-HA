@@ -15,7 +15,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import McHarborConfigEntry
 from .coordinator import EnvironmentCoordinator
-from .entity import McHarborEntity, environment_device
+from .entity import McHarborEntity, apply_assist, environment_device
 from .features import entity_features, scoped_permissions
 from .maintenance import MaintenanceCoordinator
 
@@ -54,6 +54,7 @@ class MaintenanceSensor(CoordinatorEntity[MaintenanceCoordinator], BinarySensorE
         self, coordinator: MaintenanceCoordinator, device: DeviceInfo, env_id: str
     ) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_maintenance"

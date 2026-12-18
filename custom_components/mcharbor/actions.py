@@ -86,7 +86,9 @@ async def run_action(
 
 
 class StackControl(McHarborEntity):
-    """Base of the stack switch and button: one stack, API calls by stack name."""
+    """Base of the stack switch, button and update: one stack, API calls by stack name."""
+
+    _assist_control = True
 
     def __init__(
         self, coordinator: EnvironmentCoordinator, device: DeviceInfo, stack_name: str, key: str
@@ -129,6 +131,8 @@ class ContainerControl(McHarborEntity):
     The container Id changes when a container is recreated, so it is read from the
     coordinator at call time and never cached.
     """
+
+    _assist_control = True
 
     def __init__(
         self,

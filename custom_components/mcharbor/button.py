@@ -132,6 +132,7 @@ class EnvironmentContainersButton(McHarborEntity, ButtonEntity):
     """
 
     _attr_entity_registry_enabled_default = False
+    _assist_control = True
 
     def __init__(
         self, coordinator: EnvironmentCoordinator, device: DeviceInfo, action: BulkAction

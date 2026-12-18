@@ -12,7 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from . import McHarborConfigEntry
-from .entity import environment_device
+from .entity import apply_assist, environment_device
 from .features import entity_features, scoped_permissions
 from .maintenance import MaintenanceCoordinator
 
@@ -52,6 +52,7 @@ class MaintenanceCalendar(CoordinatorEntity[MaintenanceCoordinator], CalendarEnt
         self, coordinator: MaintenanceCoordinator, device: DeviceInfo, env_id: str
     ) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_maintenance_calendar"

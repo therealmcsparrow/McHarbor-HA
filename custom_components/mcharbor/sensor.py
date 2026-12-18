@@ -31,7 +31,13 @@ from .backups import (
     runs_of,
 )
 from .coordinator import EnvironmentCoordinator, EnvironmentData, HostCoordinator, HostData
-from .entity import McHarborEntity, container_device, environment_device, track_new_objects
+from .entity import (
+    McHarborEntity,
+    apply_assist,
+    container_device,
+    environment_device,
+    track_new_objects,
+)
 from .features import entity_features, scoped_permissions
 from .filters import Selection, follows_container
 from .insights import HealthCoordinator
@@ -335,6 +341,7 @@ class _HostEntity(CoordinatorEntity[HostCoordinator], SensorEntity):
 
     def __init__(self, coordinator: HostCoordinator, device: DeviceInfo, key: str) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_{key}"
@@ -412,6 +419,7 @@ class FiringAlertsSensor(CoordinatorEntity[AlertsCoordinator], SensorEntity):
 
     def __init__(self, coordinator: AlertsCoordinator, device: DeviceInfo, env_id: str) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_firing_alerts"
@@ -456,6 +464,7 @@ class FailedBackupsSensor(CoordinatorEntity[BackupsCoordinator], SensorEntity):
 
     def __init__(self, coordinator: BackupsCoordinator, device: DeviceInfo) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_failed_backups"

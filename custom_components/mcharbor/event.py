@@ -12,7 +12,7 @@ from .alerts import STATE_FIRING, STATE_RESOLVED, AlertsCoordinator
 from .api.models import AlertEvent, Approval
 from .approvals_feed import EVENT_TYPES as APPROVAL_EVENT_TYPES
 from .approvals_feed import ApprovalsCoordinator
-from .entity import environment_device, instance_device
+from .entity import apply_assist, environment_device, instance_device
 from .features import entity_features, scoped_permissions
 
 PARALLEL_UPDATES = 0
@@ -55,6 +55,7 @@ class AlertsEvent(EventEntity):
     def __init__(
         self, coordinator: AlertsCoordinator, device: DeviceInfo, env_id: str, *, can_ack: bool
     ) -> None:
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_alerts"
@@ -107,6 +108,7 @@ class ApprovalsEvent(EventEntity):
     _attr_event_types = APPROVAL_EVENT_TYPES
 
     def __init__(self, coordinator: ApprovalsCoordinator, device: DeviceInfo) -> None:
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_approvals"
