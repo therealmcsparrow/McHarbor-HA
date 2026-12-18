@@ -80,15 +80,25 @@ class Permissions:
     permissions: frozenset[str]
     wildcard: bool
     environments: dict[str, frozenset[str]] = field(default_factory=dict)
+    # "user" or "service". A McHarbor without the field is older than the service
+    # account support, so it counts as a plain user.
+    kind: str = "user"
+    # Capabilities the server announces; absent on a server that does not.
+    features: frozenset[str] = frozenset()
 
     @classmethod
     def from_api(cls, d: dict) -> Permissions:
+        raw_features = d.get("features")
         return cls(
             permissions=frozenset(d.get("permissions") or []),
             wildcard=bool(d.get("wildcard", False)),
             environments={
                 env: frozenset(perms or []) for env, perms in (d.get("environments") or {}).items()
             },
+            kind=_opt_str(d.get("kind")) or "user",
+            features=frozenset(
+                f for f in raw_features if isinstance(f, str)
+            ) if isinstance(raw_features, list) else frozenset(),
         )
 
     def has(self, perm: str, env_id: str | None = None) -> bool:
@@ -346,6 +356,8 @@ class AlertEvent:
     severity: str
     message: str
     created_at: str
+    # What the alert fired for; without it (and an environment) it cannot be acknowledged.
+    subject_id: str | None = None
 
     @classmethod
     def from_api(cls, d: dict) -> AlertEvent:
@@ -359,6 +371,7 @@ class AlertEvent:
             severity=str(d.get("severity", "")),
             message=str(d.get("message", "")),
             created_at=str(d.get("createdAt", "")),
+            subject_id=_opt_str(d.get("subjectId")),
         )
 
 
@@ -374,6 +387,10 @@ class Approval:
     expires_at: datetime | None
     result_status: int | None
     result_code: str
+    requester_id: str | None = None
+    requester_name: str = ""
+    required_approvers: int = 0
+    approvals_count: int = 0
 
     @classmethod
     def from_api(cls, d: dict) -> Approval:
@@ -389,6 +406,132 @@ class Approval:
             expires_at=_dt(d.get("expiresAt")),
             result_status=rs if isinstance(rs, int) else None,
             result_code=str(d.get("resultCode") or ""),
+            requester_id=_opt_str(d.get("requesterId")),
+            requester_name=str(d.get("requesterName") or ""),
+            required_approvers=_int(d.get("requiredApprovers")),
+            approvals_count=_int(d.get("approvalsCount")),
+        )
+
+
+@dataclass(frozen=True)
+class HealthRecord:
+    """One container's availability over a window (`/containers/health/summary`)."""
+
+    container_id: str
+    container_name: str
+    environment_id: str | None
+    uptime_percent: float | None
+    healthy_percent: float | None
+    downtime_minutes: float | None
+    outages: int
+    transitions: int
+    has_healthcheck: bool
+    last_failure_at: datetime | None
+    current_state: str | None
+    current_health: str | None
+
+    @classmethod
+    def from_api(cls, d: dict) -> HealthRecord:
+        return cls(
+            container_id=str(d.get("containerId", "")),
+            container_name=str(d.get("containerName", "")),
+            environment_id=_opt_str(d.get("environmentId")),
+            uptime_percent=_float(d.get("uptimePercent")),
+            healthy_percent=_float(d.get("healthyPercent")),
+            downtime_minutes=_float(d.get("downtimeMinutes")),
+            outages=_int(d.get("outages")),
+            transitions=_int(d.get("transitions")),
+            has_healthcheck=bool(d.get("hasHealthcheck", False)),
+            last_failure_at=_dt(d.get("lastFailureAt")),
+            current_state=_opt_str(d.get("currentState")),
+            current_health=_opt_str(d.get("currentHealth")),
+        )
+
+
+@dataclass(frozen=True)
+class BackupRun:
+    """One container backup or restore run (`/container-backups/runs`)."""
+
+    id: str
+    plan_name: str | None
+    operation: str
+    environment_id: str | None
+    container_id: str
+    container_name: str | None
+    status: str
+    archive_size: int
+    error: str | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    duration_ms: int
+
+    @classmethod
+    def from_api(cls, d: dict) -> BackupRun:
+        return cls(
+            id=str(d.get("id", "")),
+            plan_name=_opt_str(d.get("planName")),
+            operation=str(d.get("operation", "")),
+            environment_id=_opt_str(d.get("environmentId")),
+            container_id=str(d.get("containerId", "")),
+            container_name=_opt_str(d.get("containerName")),
+            status=str(d.get("status", "")),
+            archive_size=_int(d.get("archiveSize")),
+            error=_opt_str(d.get("error")),
+            started_at=_dt(d.get("startedAt")),
+            completed_at=_dt(d.get("completedAt")),
+            duration_ms=_int(d.get("durationMs")),
+        )
+
+
+@dataclass(frozen=True)
+class MaintenanceState:
+    """An environment that is in maintenance (`/maintenance`)."""
+
+    environment_id: str
+    reason: str
+    until: datetime | None
+    source: str
+    window_id: str | None
+    started_by: str
+    started_at: datetime | None
+
+    @classmethod
+    def from_api(cls, d: dict) -> MaintenanceState:
+        return cls(
+            environment_id=str(d.get("environmentId", "")),
+            reason=str(d.get("reason") or ""),
+            until=_dt(d.get("until")),
+            source=str(d.get("source") or ""),
+            window_id=_opt_str(d.get("windowId")),
+            started_by=str(d.get("startedBy") or ""),
+            started_at=_dt(d.get("startedAt")),
+        )
+
+
+@dataclass(frozen=True)
+class MaintenanceWindow:
+    """A recurring maintenance window; only the next run is given."""
+
+    id: str
+    environment_id: str | None
+    name: str
+    cron: str
+    duration_minutes: int
+    reason: str
+    enabled: bool
+    next_run_at: datetime | None
+
+    @classmethod
+    def from_api(cls, d: dict) -> MaintenanceWindow:
+        return cls(
+            id=str(d.get("id", "")),
+            environment_id=_opt_str(d.get("environmentId")),
+            name=str(d.get("name") or ""),
+            cron=str(d.get("cron") or ""),
+            duration_minutes=_int(d.get("durationMinutes")),
+            reason=str(d.get("reason") or ""),
+            enabled=bool(d.get("enabled", False)),
+            next_run_at=_dt(d.get("nextRunAt")),
         )
 
 

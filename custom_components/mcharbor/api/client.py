@@ -24,12 +24,16 @@ from .models import (
     AlertEvent,
     Approval,
     ApprovalHold,
+    BackupRun,
     Container,
     ContainerStats,
     Environment,
     Health,
+    HealthRecord,
     HostDisk,
     HostInfo,
+    MaintenanceState,
+    MaintenanceWindow,
     Permissions,
     Stack,
     UpdateInfo,
@@ -317,6 +321,33 @@ class McHarborClient:
             if (cid := _opt_str(d.get("containerId")))
         }
 
+    async def get_health_summary(
+        self, env_id: str, days: int = 7, limit: int = 500
+    ) -> list[HealthRecord]:
+        data = await self._request(
+            "GET",
+            self._path("containers", "health", "summary"),
+            params={"env": env_id, "days": days, "limit": limit},
+        )
+        rows = data.get("containers") if isinstance(data, dict) else None
+        return [HealthRecord.from_api(d) for d in self._dicts(rows)]
+
+    # ---- backups and maintenance ---------------------------------------
+
+    async def get_backup_runs(self, env_id: str) -> list[BackupRun]:
+        data = await self._request(
+            "GET", self._path("container-backups", "runs"), params={"env": env_id}
+        )
+        return [BackupRun.from_api(d) for d in self._dicts(data)]
+
+    async def get_maintenance(self) -> list[MaintenanceState]:
+        data = await self._request("GET", self._path("maintenance"))
+        return [MaintenanceState.from_api(d) for d in self._dicts(data)]
+
+    async def get_maintenance_windows(self, env_id: str) -> list[MaintenanceWindow]:
+        data = await self._request("GET", self._path("maintenance", env_id, "windows"))
+        return [MaintenanceWindow.from_api(d) for d in self._dicts(data)]
+
     # ---- stacks --------------------------------------------------------
 
     async def get_stacks(self, env_id: str) -> list[Stack]:
@@ -360,6 +391,35 @@ class McHarborClient:
     async def get_approval(self, approval_id: str) -> Approval:
         data = await self._request("GET", self._path("approvals", approval_id))
         return Approval.from_api(data if isinstance(data, dict) else {})
+
+    async def get_approvals(self, status: str) -> list[Approval]:
+        """Every approval request with this status (needs approvals.view or .decide)."""
+        rows = await self._paginated(self._path("approvals"), {"status": status})
+        return [Approval.from_api(d) for d in rows]
+
+    async def decide_approval(
+        self, approval_id: str, approve: bool, note: str, on_behalf_of: str | None = None
+    ) -> Approval:
+        """Approve or deny a request. `onBehalfOf` is sent only when given."""
+        body: dict[str, Any] = {"approve": approve, "note": note}
+        if on_behalf_of is not None:
+            body["onBehalfOf"] = on_behalf_of
+        data = await self._request(
+            "POST",
+            self._path("approvals", approval_id, "decide"),
+            json=body,
+            timeout=ACTION_TIMEOUT,
+        )
+        return Approval.from_api(data if isinstance(data, dict) else {})
+
+    async def acknowledge_alert(self, rule_id: str, environment_id: str, subject_id: str) -> None:
+        """Acknowledge a firing alert; `rule_id` is the alert rule's id, not the event's."""
+        await self._request(
+            "POST",
+            self._path("alerts", rule_id, "acknowledge"),
+            json={"environmentId": environment_id, "subjectId": subject_id},
+            timeout=ACTION_TIMEOUT,
+        )
 
     async def get_my_approvals(self, status: str) -> list[Approval]:
         rows = await self._paginated(self._path("approvals", "mine"), {"status": status})

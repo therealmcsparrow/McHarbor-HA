@@ -1,0 +1,26 @@
+[
+  {
+    "id": "r2",
+    "planName": "nightly",
+    "operation": "backup",
+    "environmentId": "env1",
+    "containerId": "c1",
+    "containerName": "plex",
+    "status": "failed",
+    "archiveSize": 0,
+    "error": "disk full",
+    "startedAt": "2026-12-18T02:00:00Z",
+    "completedAt": "2026-12-18T02:00:09Z",
+    "durationMs": 9000
+  },
+  {
+    "id": "r1",
+    "operation": "backup",
+    "environmentId": "env1",
+    "containerId": "c1",
+    "status": "running",
+    "archiveSize": 1048576,
+    "startedAt": "2026-12-17T02:00:00Z",
+    "durationMs": 0
+  }
+]

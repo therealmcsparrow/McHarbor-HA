@@ -1,0 +1,19 @@
+[
+  {
+    "id": "w1",
+    "environmentId": "env1",
+    "name": "Patch night",
+    "cron": "0 2 * * 0",
+    "durationMinutes": 90,
+    "reason": "Weekly patching",
+    "enabled": true,
+    "nextRunAt": "2026-12-20T02:00:00Z"
+  },
+  {
+    "id": "w2",
+    "name": "Off",
+    "cron": "0 3 * * *",
+    "durationMinutes": 30,
+    "enabled": false
+  }
+]

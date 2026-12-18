@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import json as jsonlib
 import re
+from pathlib import Path
 
 import pytest
 
 from custom_components.mcharbor.api import (
     McHarborApiError,
     McHarborClient,
+    McHarborPermissionError,
 )
 from custom_components.mcharbor.api.models import (
     About,
     Approval,
+    BackupRun,
     Container,
     ContainerStats,
     Environment,
     Health,
+    HealthRecord,
+    MaintenanceState,
+    MaintenanceWindow,
     Permissions,
     Stack,
     UpdateInfo,
@@ -412,3 +418,123 @@ async def test_get_host_disk(client, mch_state):
     disk = await client.get_host_disk("e1")
     assert disk.known and disk.percent == 50.0
     assert last(mch_state).query == {"env": "e1"}
+
+
+def _fixture(name: str):
+    return jsonlib.loads((Path(__file__).parent.parent / "fixtures" / name).read_text("utf-8"))
+
+
+async def test_get_health_summary(client, mch_state):
+    mch_state.reply(
+        "GET", "/api/containers/health/summary", payload=ok(_fixture("health_summary.json"))
+    )
+    out = await client.get_health_summary("e 1")
+    assert [r.container_name for r in out] == ["plex", "db"]
+    assert isinstance(out[0], HealthRecord)
+    assert last(mch_state).query == {"env": "e 1", "days": "7", "limit": "500"}
+
+
+async def test_get_health_summary_custom_window(client, mch_state):
+    mch_state.reply("GET", "/api/containers/health/summary", payload=ok({"containers": []}))
+    assert await client.get_health_summary("e1", days=30, limit=50) == []
+    assert last(mch_state).query == {"env": "e1", "days": "30", "limit": "50"}
+
+
+async def test_get_health_summary_junk_payload(client, mch_state):
+    mch_state.reply("GET", "/api/containers/health/summary", payload=ok(None))
+    assert await client.get_health_summary("e1") == []
+
+
+async def test_get_backup_runs(client, mch_state):
+    mch_state.reply("GET", "/api/container-backups/runs", payload=ok(_fixture("backup_runs.json")))
+    out = await client.get_backup_runs("e1")
+    assert [r.id for r in out] == ["r2", "r1"] and isinstance(out[0], BackupRun)
+    assert last(mch_state).query == {"env": "e1"}
+
+
+async def test_get_maintenance(client, mch_state):
+    mch_state.reply("GET", "/api/maintenance", payload=ok(_fixture("maintenance.json")))
+    out = await client.get_maintenance()
+    assert [s.environment_id for s in out] == ["env1", "env2"]
+    assert isinstance(out[0], MaintenanceState)
+    assert last(mch_state).query == {}
+
+
+async def test_get_maintenance_windows(client, mch_state):
+    mch_state.reply(
+        "GET", "/api/maintenance/e%2F1/windows", payload=ok(_fixture("maintenance_windows.json"))
+    )
+    out = await client.get_maintenance_windows("e/1")
+    assert [w.id for w in out] == ["w1", "w2"] and isinstance(out[0], MaintenanceWindow)
+    assert last(mch_state).raw_path == "/api/maintenance/e%2F1/windows"
+
+
+async def test_get_approvals_paginated(client, mch_state):
+    from aiohttp import web
+
+    def handler_for(p_items):
+        async def handler(request):
+            p = int(request.query["page"])
+            return web.json_response(page(p_items[p - 1], p, 2))
+
+        return handler
+
+    mch_state.on(
+        "GET", "/api/approvals", handler_for([[{"id": "a1"}, {"id": "a2"}], [{"id": "a3"}]])
+    )
+    out = await client.get_approvals("pending")
+    assert [a.id for a in out] == ["a1", "a2", "a3"] and isinstance(out[0], Approval)
+    assert {s.query["status"] for s in mch_state.seen} == {"pending"}
+    assert [s.query["page"] for s in mch_state.seen] == ["1", "2"]
+
+
+async def test_decide_body_omits_on_behalf_when_none(client, mch_state):
+    mch_state.reply(
+        "POST", "/api/approvals/ap%2F1/decide", payload=ok({"id": "ap/1", "status": "approved"})
+    )
+    result = await client.decide_approval("ap/1", True, "ok by ha")
+    seen = last(mch_state)
+    assert (seen.method, seen.raw_path) == ("POST", "/api/approvals/ap%2F1/decide")
+    assert jsonlib.loads(seen.body) == {"approve": True, "note": "ok by ha"}
+    assert isinstance(result, Approval) and result.status == "approved"
+
+
+async def test_decide_body_carries_on_behalf(client, mch_state):
+    mch_state.reply("POST", "/api/approvals/ap1/decide", payload=ok({"id": "ap1"}))
+    await client.decide_approval("ap1", False, "no", on_behalf_of="alice")
+    assert jsonlib.loads(last(mch_state).body) == {
+        "approve": False,
+        "note": "no",
+        "onBehalfOf": "alice",
+    }
+
+
+async def test_decide_self_approval_maps_to_permission_error(client, mch_state):
+    mch_state.reply(
+        "POST",
+        "/api/approvals/ap1/decide",
+        status=403,
+        payload={"success": False, "code": "err.forbidden", "data": {"reason": "separation"}},
+    )
+    with pytest.raises(McHarborPermissionError):
+        await client.decide_approval("ap1", True, "n")
+
+
+async def test_ack_body(client, mch_state):
+    mch_state.reply("POST", "/api/alerts/r%2F1/acknowledge", payload=ok({"acknowledged": True}))
+    assert await client.acknowledge_alert("r/1", "env1", "c1") is None
+    seen = last(mch_state)
+    assert (seen.method, seen.raw_path) == ("POST", "/api/alerts/r%2F1/acknowledge")
+    assert jsonlib.loads(seen.body) == {"environmentId": "env1", "subjectId": "c1"}
+
+
+async def test_ack_not_firing_is_api_error(client, mch_state):
+    mch_state.reply(
+        "POST",
+        "/api/alerts/r1/acknowledge",
+        status=409,
+        payload={"success": False, "code": "err.conflict"},
+    )
+    with pytest.raises(McHarborApiError) as err:
+        await client.acknowledge_alert("r1", "env1", "c1")
+    assert err.value.status == 409
