@@ -244,6 +244,12 @@
     "approval_closed": {
       "message": "That approval is no longer open: it was decided, expired or withdrawn."
     },
+    "approval_already_decided": {
+      "message": "Someone else already decided that approval."
+    },
+    "decide_denied": {
+      "message": "McHarbor refused the decision. The API key, or the McHarbor user the phone maps to, may lack the permission to decide this request."
+    },
     "identity_unmapped": {
       "message": "Your Home Assistant user has no phone that is mapped to a McHarbor user. Map it in the integration options."
     },
@@ -353,6 +359,7 @@
       "invalid_label": "Write each label as key=value.",
       "invalid_phone_map": "Write each entry as notify.mobile_app_name=McHarbor user.",
       "duplicate_phone_map": "Each phone may appear only once in the phone map.",
+      "unknown_phone": "A phone in the map is not registered in the Home Assistant mobile app, or two phones share its name. Rename one of them.",
       "phone_map_required": "Phone map and On behalf need a McHarbor user for every approver target.",
       "approvers_not_in_targets": "Every approver target must also be a notify target.",
       "on_behalf_unsupported": "This McHarbor cannot decide on behalf of a user."

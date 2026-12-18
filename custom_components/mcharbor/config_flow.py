@@ -88,6 +88,7 @@ from .features import (
 )
 from .features import supports_on_behalf as features_supports_on_behalf
 from .filters import Selection, estimate, parse_label
+from .phones import async_phones, phone_ids_by_target
 from .policy import (
     ALLOWED_PERMISSIONS,
     Verdict,
@@ -458,6 +459,28 @@ def _has_duplicate_target(lines: list[str]) -> bool:
     return len(targets) != len(set(targets))
 
 
+def _phone_map_by_id(hass: HomeAssistant, by_target: Mapping[str, str]) -> dict[str, str] | None:
+    """`notify target -> user` to `mobile_app entry id -> user`, which is what is stored.
+
+    None if a target is no phone of the mobile app, or two phones share its name: the name
+    is the owner's to change, so it must point at exactly one phone to be turned into an id.
+    """
+    ids = phone_ids_by_target(hass)
+    result: dict[str, str] = {}
+    for target, user in by_target.items():
+        found = ids.get(target, [])
+        if len(found) != 1:
+            return None
+        result[found[0]] = user
+    return result
+
+
+def _phone_map_lines(hass: HomeAssistant, saved: Mapping[str, Any]) -> list[str]:
+    """The stored map as `notify target=user` lines; a phone that is gone is left out."""
+    targets = {phone.entry_id: phone.target for phone in async_phones(hass)}
+    return [f"{targets[key]}={user}" for key, user in saved.items() if key in targets]
+
+
 def _status_state(state: FeatureState, missing: frozenset[str], *, on: bool) -> str:
     """The `feature_status` option that names this state."""
     if state is FeatureState.MISSING:
@@ -700,13 +723,14 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
         map_lines = (
             _clean_list(values[CONF_PHONE_MAP])
             if CONF_PHONE_MAP in values
-            else [f"{k}={v}" for k, v in saved_map.items()]
+            else _phone_map_lines(self.hass, saved_map)
             if isinstance(saved_map, Mapping)
             else []
         )
 
         if user_input is not None:
             phone_map = _parse_phone_map(map_lines)
+            stored = None if phone_map is None else _phone_map_by_id(self.hass, phone_map)
             if not set(approvers) <= set(notify):
                 errors[CONF_APPROVER_TARGETS] = "approvers_not_in_targets"
             elif identity == IDENTITY_ON_BEHALF and not supports_on_behalf:
@@ -715,6 +739,8 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_PHONE_MAP] = "invalid_phone_map"
             elif _has_duplicate_target(map_lines):
                 errors[CONF_PHONE_MAP] = "duplicate_phone_map"
+            elif stored is None:
+                errors[CONF_PHONE_MAP] = "unknown_phone"
             elif identity != IDENTITY_BASIC and not (
                 approvers and all(target in phone_map for target in approvers)
             ):
@@ -736,7 +762,7 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
                     CONF_UNLOCK_APPROVE: pick(CONF_UNLOCK_APPROVE, True),
                     CONF_UNLOCK_INSTALL: pick(CONF_UNLOCK_INSTALL, True),
                     CONF_APPROVAL_IDENTITY: identity,
-                    CONF_PHONE_MAP: phone_map,
+                    CONF_PHONE_MAP: stored,
                 }
                 options.setdefault(CONF_FEATURES, {})
                 return self.async_create_entry(data=options)

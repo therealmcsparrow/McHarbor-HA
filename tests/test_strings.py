@@ -39,6 +39,7 @@ def test_features_step_has_a_label_for_every_feature_and_status(name):
     assert "{permissions}" in status["missing"]
     assert "{permissions}" in status["on_read_only"]
     assert strings["options"]["error"]["duplicate_phone_map"]
+    assert strings["options"]["error"]["unknown_phone"]
 
 
 @pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])

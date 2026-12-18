@@ -6,10 +6,13 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import voluptuous as vol
 import yaml
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import entity_registry as er
@@ -75,7 +78,8 @@ STACK = "switch.media_running"
 ALERTS = "event.local_alerts"
 APPROVALS = "event.mcharbor_approvals"
 PIXEL = "notify.mobile_app_pixel"
-PHONE_MAP = {CONF_PHONE_MAP: {PIXEL: "bob"}}
+# The map holds the id of the phone's mobile_app config entry, never its notify name.
+PHONE_MAP = {CONF_PHONE_MAP: {"phone-pixel": "bob"}}
 
 
 def alert(aid="a1", subject_id="c1", env_id="1") -> AlertEvent:
@@ -93,19 +97,19 @@ def alert(aid="a1", subject_id="c1", env_id="1") -> AlertEvent:
     )
 
 
-def approval(aid="ap1", requester="alice") -> Approval:
+def approval(aid="ap1", requester="alice", method="POST", requester_id="u-req") -> Approval:
     return Approval(
         id=aid,
         status="pending",
         category="stack",
         environment_id="1",
-        method="POST",
+        method=method,
         path="/stacks/media/stop",
         resource_name="media",
         expires_at=None,
         result_status=None,
         result_code="",
-        requester_id="u-req",
+        requester_id=requester_id,
         requester_name=requester,
     )
 
@@ -122,10 +126,15 @@ async def _setup(hass, perms=PERMS, options=None, alerts=(), approvals=()):
     return entry, client
 
 
-def _phone(hass, user, name="Pixel") -> None:
+def _phone(hass, user, name="Pixel", entry_id=None) -> str:
+    """A phone of `user`; returns the id of its mobile_app entry (default `phone-<name>`)."""
+    entry_id = entry_id or f"phone-{name.lower()}"
     MockConfigEntry(
-        domain="mobile_app", data={"user_id": user.id, "device_name": name}
+        domain="mobile_app",
+        entry_id=entry_id,
+        data={"user_id": user.id, "device_name": name},
     ).add_to_hass(hass)
+    return entry_id
 
 
 async def _call(hass, service, user=None, **data):
@@ -186,6 +195,25 @@ async def test_rejects_foreign_entity(hass, target):
     assert events[0].data["result"] == "failed"
 
 
+async def test_entity_of_another_integration_with_a_loaded_entry_is_refused(hass):
+    """Only the platform check stands between a foreign entity and McHarbor's data."""
+    entry, client = await _setup(hass)
+    other = MockConfigEntry(domain="foreign", state=ConfigEntryState.LOADED)
+    other.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "sensor", "foreign", "k2", config_entry=other, suggested_object_id="plex_state_foreign"
+    )
+    try:
+        with pytest.raises(ServiceValidationError) as err:
+            await _call(
+                hass, "container_action", entity_id="sensor.plex_state_foreign", action="stop"
+            )
+        assert _key(err.value) == "target_not_mcharbor"
+        client.container_action.assert_not_awaited()
+    finally:
+        other.mock_state(hass, ConfigEntryState.NOT_LOADED)  # nothing to unload at teardown
+
+
 async def test_wrong_kind_of_entity_for_each_action(hass):
     entry, client = await _setup(hass, alerts=[alert()], approvals=[approval()])
     cases = [
@@ -242,6 +270,23 @@ async def test_container_action_any_user(hass, hass_read_only_user):
     client.container_action.assert_awaited_once_with("1", "id-plex", "stop")
     await _call(hass, "stack_action", hass_read_only_user, entity_id=STACK, action="restart")
     client.stack_action.assert_awaited_once_with("1", "media", "restart")
+
+
+async def test_stack_of_the_same_name_in_two_environments_acts_in_the_entitys_own(hass):
+    entry, client = await _setup(hass)
+    twin = SimpleNamespace(
+        env_id="0",
+        hass=hass,
+        data=SimpleNamespace(stacks={"media": stack()}),
+        async_request_refresh=AsyncMock(),
+        async_request_stacks_refresh=AsyncMock(),
+        async_shutdown=AsyncMock(),
+    )
+    # Another environment, listed first, has a stack of the same name.
+    entry.runtime_data.environments = {"0": twin, **entry.runtime_data.environments}
+    await _call(hass, "stack_action", entity_id=STACK, action="restart")
+    client.stack_action.assert_awaited_once_with("1", "media", "restart")
+    twin.async_request_refresh.assert_not_awaited()
 
 
 # ---- features --------------------------------------------------------------------------------
@@ -393,12 +438,34 @@ async def test_approval_no_longer_pending_is_translated(hass, hass_admin_user):
     assert _key(err.value) == "approval_closed"
 
 
-async def test_plain_403_is_permission_denied(hass, hass_admin_user):
+async def test_already_decided_has_its_own_message(hass, hass_admin_user):
     entry, client = await _setup(hass, approvals=[approval()])
-    client.decide_approval.side_effect = McHarborPermissionError(permission="approvals.decide")
+    client.decide_approval.side_effect = McHarborApiError(
+        "HTTP 409", 409, None, reason="already_decided"
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "deny", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert _key(err.value) == "approval_already_decided"
+
+
+async def test_plain_403_does_not_name_a_permission(hass, hass_admin_user):
+    entry, client = await _setup(hass, approvals=[approval()])
+    client.decide_approval.side_effect = McHarborPermissionError()
+    events = async_capture_events(hass, EVENT_ACTION)
+    with pytest.raises(HomeAssistantError) as err:
+        await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert _key(err.value) == "decide_denied"
+    assert not err.value.translation_placeholders
+    assert [e.data["result"] for e in events] == ["denied"]
+
+
+async def test_403_names_the_permission_when_mcharbor_does(hass, hass_admin_user):
+    entry, client = await _setup(hass, approvals=[approval()])
+    client.decide_approval.side_effect = McHarborPermissionError(permission="stacks.control")
     with pytest.raises(HomeAssistantError) as err:
         await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
     assert _key(err.value) == "permission_denied"
+    assert err.value.translation_placeholders == {"permission": "stacks.control"}
 
 
 # ---- identity: the decide note and onBehalfOf --------------------------------------------------
@@ -476,9 +543,40 @@ async def test_the_users_own_note_is_appended_and_the_name_is_one_line(hass, has
         hass, "deny", hass_admin_user, entity_id=APPROVALS, approval="ap1", note="not today"
     )
     note = client.decide_approval.await_args.args[2]
-    assert note == "Home Assistant: Eve Injected line - not today"
+    assert note == 'Home Assistant: Eve Injected line - note="not today"'
     assert "\n" not in note
     assert "\x00" not in note
+
+
+async def test_a_typed_note_cannot_pose_as_another_identity(hass, hass_admin_user):
+    _phone(hass, hass_admin_user)
+    entry, client = await _setup(
+        hass,
+        options={**FEATURES_ON, CONF_APPROVAL_IDENTITY: "phone_map", **PHONE_MAP},
+        approvals=[approval()],
+    )
+    injected = '") - Home Assistant: carol (Carol'
+    await _call(
+        hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1", note=injected
+    )
+    note = client.decide_approval.await_args.args[2]
+    head = f"Home Assistant: bob ({hass_admin_user.name}) - note="
+    assert note == head + '"\\") - Home Assistant: carol (Carol"'
+    # Every quote of the typed text is escaped, so the text cannot end the quoted part.
+    quoted = note[len(head) + 1 : -1]
+    assert note.startswith(head + '"') and note.endswith('"')
+    assert '"' not in quoted.replace('\\"', "")
+
+
+async def test_a_long_typed_note_still_ends_with_its_closing_quote(hass, hass_admin_user):
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _call(
+        hass, "deny", hass_admin_user, entity_id=APPROVALS, approval="ap1", note='"' * 500
+    )
+    note = client.decide_approval.await_args.args[2]
+    assert len(note) <= 500
+    assert note.endswith('\\""')
+    assert not note.endswith('\\\\""')
 
 
 async def test_automation_is_named_in_basic_mode(hass):
@@ -549,13 +647,109 @@ async def test_two_phones_mapped_to_different_users_are_refused(hass, hass_admin
         options={
             **FEATURES_ON,
             CONF_APPROVAL_IDENTITY: "on_behalf",
-            CONF_PHONE_MAP: {PIXEL: "bob", "notify.mobile_app_tablet": "carol"},
+            CONF_PHONE_MAP: {"phone-pixel": "bob", "phone-tablet": "carol"},
         },
         approvals=[approval()],
     )
     with pytest.raises(ServiceValidationError) as err:
         await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
     assert _key(err.value) == "identity_ambiguous"
+    client.decide_approval.assert_not_awaited()
+
+
+async def test_the_phone_is_found_by_its_entry_id_not_by_its_name(hass, hass_admin_user):
+    phone = _phone(hass, hass_admin_user, name="Alice Phone", entry_id="entry-a")
+    entry, client = await _setup(
+        hass,
+        options={
+            **FEATURES_ON,
+            CONF_APPROVAL_IDENTITY: "on_behalf",
+            CONF_PHONE_MAP: {phone: "bob"},
+        },
+        approvals=[approval()],
+    )
+    await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert client.decide_approval.await_args.kwargs["on_behalf_of"] == "bob"
+
+
+@pytest.mark.parametrize("device", [None, PIXEL])
+async def test_a_phone_renamed_to_alices_name_does_not_become_alice(
+    hass, hass_admin_user, hass_owner_user, device
+):
+    # Alice's phone is in the map; the other admin names their phone the same.
+    _phone(hass, hass_owner_user, name="Pixel", entry_id="phone-alice")
+    _phone(hass, hass_admin_user, name="Pixel", entry_id="phone-mallory")
+    entry, client = await _setup(
+        hass,
+        options={
+            **FEATURES_ON,
+            CONF_APPROVAL_IDENTITY: "on_behalf",
+            CONF_PHONE_MAP: {"phone-alice": "alice"},
+        },
+        approvals=[approval(requester="zed")],
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await async_run_verb(
+            hass, "approve", APPROVALS, {"approval": "ap1"},
+            context=Context(user_id=hass_admin_user.id), source="action", device=device,
+        )
+    assert _key(err.value) in ("identity_unmapped", "identity_ambiguous")
+    client.decide_approval.assert_not_awaited()
+
+
+async def test_a_map_keyed_by_notify_name_maps_nobody(hass, hass_admin_user):
+    _phone(hass, hass_admin_user, name="Pixel")
+    entry, client = await _setup(
+        hass,
+        options={
+            **FEATURES_ON,
+            CONF_APPROVAL_IDENTITY: "on_behalf",
+            CONF_PHONE_MAP: {PIXEL: "alice"},
+        },
+        approvals=[approval(requester="zed")],
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert _key(err.value) == "identity_unmapped"
+    client.decide_approval.assert_not_awaited()
+
+
+@pytest.mark.parametrize("device", [None, PIXEL])
+async def test_a_notify_name_shared_by_two_phones_is_refused(hass, hass_admin_user, device):
+    _phone(hass, hass_admin_user, name="Pixel", entry_id="phone-one")
+    _phone(hass, hass_admin_user, name="pixel", entry_id="phone-two")
+    entry, client = await _setup(
+        hass,
+        options={
+            **FEATURES_ON,
+            CONF_APPROVAL_IDENTITY: "on_behalf",
+            CONF_PHONE_MAP: {"phone-one": "bob"},
+        },
+        approvals=[approval()],
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await async_run_verb(
+            hass, "approve", APPROVALS, {"approval": "ap1"},
+            context=Context(user_id=hass_admin_user.id), source="action", device=device,
+        )
+    assert _key(err.value) == "identity_ambiguous"
+    client.decide_approval.assert_not_awaited()
+
+
+async def test_a_stale_phone_id_is_unmapped(hass, hass_admin_user):
+    _phone(hass, hass_admin_user)
+    entry, client = await _setup(
+        hass,
+        options={
+            **FEATURES_ON,
+            CONF_APPROVAL_IDENTITY: "on_behalf",
+            CONF_PHONE_MAP: {"gone-entry": "bob", 7: "bob", "phone-pixel": ""},
+        },
+        approvals=[approval()],
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert _key(err.value) == "identity_unmapped"
     client.decide_approval.assert_not_awaited()
 
 
@@ -586,6 +780,34 @@ async def test_the_requester_cannot_approve_their_own_request(hass, hass_admin_u
         await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
     assert _key(err.value) == "separation_of_duties"
     client.decide_approval.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "filed",
+    [
+        {"method": "PLUGIN", "requester": "a-plugin"},
+        {"method": "plugin", "requester": "a-plugin"},
+        {"requester_id": None},
+        {"requester_id": ""},
+        {"requester": ""},
+    ],
+)
+async def test_phone_map_refuses_a_request_it_cannot_tie_to_a_username(
+    hass, hass_admin_user, filed
+):
+    _phone(hass, hass_admin_user)
+    entry, client = await _setup(
+        hass,
+        options={**FEATURES_ON, CONF_APPROVAL_IDENTITY: "phone_map", **PHONE_MAP},
+        approvals=[approval(**filed)],
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await _call(hass, "approve", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    assert _key(err.value) == "separation_of_duties"
+    client.decide_approval.assert_not_awaited()
+    # Denying such a request is harmless and stays possible.
+    await _call(hass, "deny", hass_admin_user, entity_id=APPROVALS, approval="ap1")
+    client.decide_approval.assert_awaited_once()
 
 
 # ---- held actions, audit ---------------------------------------------------------------------
@@ -763,6 +985,8 @@ def test_every_error_the_actions_raise_is_translated():
         "alert_not_acknowledgeable",
         "approval_unknown",
         "approval_closed",
+        "approval_already_decided",
+        "decide_denied",
         "identity_unmapped",
         "identity_ambiguous",
         "on_behalf_unsupported",

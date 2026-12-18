@@ -12,6 +12,7 @@ deny is the Home Assistant user of the call, looked up through their phones (opt
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -22,10 +23,10 @@ from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import slugify
 
-from .actions import PERM_CONTAINERS, PERM_STACKS, action_failed, run_action
+from .actions import PERM_CONTAINERS, PERM_STACKS, action_failed, named_permission, run_action
 from .api.errors import McHarborApiError, McHarborError, McHarborPermissionError
 from .audit import clean_text, fire_action_event
 from .const import (
@@ -43,6 +44,7 @@ from .const import (
     IDENTITY_PHONE_MAP,
 )
 from .features import can_act, feature_state, scoped_permissions, supports_on_behalf
+from .phones import async_phones
 
 if TYPE_CHECKING:
     from . import McHarborData
@@ -79,6 +81,7 @@ _ADMIN_VERBS = frozenset({VERB_ACK, VERB_APPROVE, VERB_DENY})
 _DENIED_KEYS = frozenset(
     {
         "permission_denied",
+        "decide_denied",
         "feature_unavailable",
         "identity_unmapped",
         "identity_ambiguous",
@@ -136,6 +139,15 @@ class _Audit:
     object: str | None = None
 
 
+def _own_coordinator(hass: HomeAssistant, entity_id: str) -> Any:
+    """The coordinator of the running McHarbor entity with this id, or None."""
+    for platform in entity_platform.async_get_platforms(hass, DOMAIN):
+        entity = platform.entities.get(entity_id)
+        if entity is not None:
+            return getattr(entity, "coordinator", None)
+    return None
+
+
 def _resolve(hass: HomeAssistant, entity_id: str) -> _Target:
     """The McHarbor object an entity stands for; refuses anything else."""
     reg = er.async_get(hass).async_get(entity_id)
@@ -163,11 +175,17 @@ def _resolve(hass: HomeAssistant, entity_id: str) -> _Target:
                 continue
             if device.model == "Stack" and identifier.startswith(f"{iid}_stack_"):
                 name = identifier[len(f"{iid}_stack_") :]
-                for env_id, coordinator in data.environments.items():
-                    if coordinator.data is not None and name in coordinator.data.stacks:
-                        return _Target(
-                            entry.entry_id, data, entry.options, KIND_STACK, env_id, name
-                        )
+                # The environment of the entity itself: another environment may have a
+                # stack of the same name.
+                coordinator = _own_coordinator(hass, entity_id)
+                env_id = getattr(coordinator, "env_id", None)
+                if (
+                    env_id is not None
+                    and data.environments.get(env_id) is coordinator
+                    and coordinator.data is not None
+                    and name in coordinator.data.stacks
+                ):
+                    return _Target(entry.entry_id, data, entry.options, KIND_STACK, env_id, name)
             if device.model == "Container":
                 # The longest environment id that fits, so one id may start with another.
                 for env_id in sorted(data.environments, key=len, reverse=True):
@@ -224,18 +242,6 @@ def _check_feature(verb: str, target: _Target) -> None:
         _require(on, "approvals")
 
 
-def user_phone_targets(hass: HomeAssistant, user_id: str | None) -> list[str]:
-    """The notify targets (`notify.mobile_app_<device>`) of the phones this HA user has."""
-    if not user_id:
-        return []
-    targets: list[str] = []
-    for entry in hass.config_entries.async_entries("mobile_app"):
-        device_name = entry.data.get("device_name")
-        if entry.data.get("user_id") == user_id and isinstance(device_name, str) and device_name:
-            targets.append(f"notify.mobile_app_{slugify(device_name)}")
-    return targets
-
-
 def identity_mode(options: Mapping[str, Any]) -> str:
     mode = options.get(CONF_APPROVAL_IDENTITY, IDENTITY_BASIC)
     return mode if mode in IDENTITY_MODES else IDENTITY_BASIC
@@ -246,20 +252,29 @@ def mapped_user(
 ) -> str:
     """The McHarbor user of the HA user, through the phones the user has and the map.
 
-    With `device` (the phone that sent a notification action), only that phone counts, and
-    it must be the user's own. Refuses when there is none, or the phones say two people.
+    The map is keyed by the id of a phone's `mobile_app` config entry; the phones of the
+    user are the entries whose `user_id` is the user's. A phone's name is never an identity:
+    with `device` (the notify target of the phone that sent a notification action), only
+    the user's own phone of that name counts, and a name shared by two phones is refused.
+    Refuses when no phone of the user is in the map, or the phones say two people.
     """
     phone_map = options.get(CONF_PHONE_MAP)
     if not isinstance(phone_map, Mapping):
         phone_map = {}
-    phones = user_phone_targets(hass, user_id)
-    if device is not None:
-        phones = [phone for phone in phones if phone == device]
+    every_phone = async_phones(hass)
+    uses_target = Counter(phone.target for phone in every_phone)
     names: dict[str, str] = {}
-    for phone in phones:
-        value = phone_map.get(phone)
-        if isinstance(value, str) and value.strip():
-            names.setdefault(value.strip().lower(), value.strip())
+    for phone in every_phone:
+        if not user_id or phone.user_id != user_id:
+            continue
+        if device is not None and phone.target != device:
+            continue
+        value = phone_map.get(phone.entry_id)
+        if not (isinstance(value, str) and value.strip()):
+            continue
+        if uses_target[phone.target] > 1:
+            raise _refuse("identity_ambiguous")
+        names.setdefault(value.strip().lower(), value.strip())
     if not names:
         raise _refuse("identity_unmapped")
     if len(names) > 1:
@@ -270,11 +285,34 @@ def mapped_user(
 def _decide_note(
     mode: str, ha_name: str, mapped: str | None, device: str | None, extra: str | None
 ) -> str:
+    """The identity first, then the typed text in quotes (`note="..."`) with inner quotes escaped.
+
+    The typed text is data: inside the quotes it cannot read as another identity.
+    """
     who = ha_name if device is None else f"{ha_name} via {device}"
     text = f"{NOTE_PREFIX}{mapped} ({who})" if mode == IDENTITY_PHONE_MAP else f"{NOTE_PREFIX}{who}"
-    if extra:
-        text = f"{text} - {extra}"
-    return text[:MAX_NOTE_LEN]
+    text = text[:MAX_NOTE_LEN]
+    if not extra:
+        return text
+    head = f'{text} - note="'
+    room = MAX_NOTE_LEN - len(head) - 1  # the closing quote always stays
+    quoted: list[str] = []
+    for char in extra:
+        piece = f"\\{char}" if char in ('"', "\\") else char
+        if len(piece) > room:
+            break
+        quoted.append(piece)
+        room -= len(piece)
+    return f'{head}{"".join(quoted)}"'
+
+
+def _filed_by_a_username(approval: Any) -> bool:
+    """True if the approval names a plain user as its requester (not a plugin, not unknown)."""
+    return (
+        approval.method.strip().upper() != "PLUGIN"
+        and bool(approval.requester_id)
+        and bool(approval.requester_name.strip())
+    )
 
 
 async def _decide(
@@ -303,6 +341,10 @@ async def _decide(
         mapped = mapped_user(hass, target.options, user_id, device)
         if approve and mapped.lower() == approval.requester_name.strip().lower():
             raise _refuse("separation_of_duties")
+        if approve and mode == IDENTITY_PHONE_MAP and not _filed_by_a_username(approval):
+            # The map holds usernames only, so a request that does not name its requester
+            # as one (a plugin, or no id or name) cannot be compared: refuse.
+            raise _refuse("separation_of_duties")
         if mode == IDENTITY_ON_BEHALF:
             on_behalf_of = mapped
     name = clean_text(ha_name, MAX_NAME_LEN) or AUTOMATION
@@ -316,13 +358,21 @@ async def _decide(
         _LOGGER.warning("%s was refused by McHarbor (%s)", verb, type(err).__name__)
         if err.reason in _REFUSAL_REASONS:
             raise _refuse(err.reason) from None
+        permission = named_permission(err)
+        if permission is None:
+            # McHarbor did not say which permission; do not guess one.
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="decide_denied"
+            ) from None
         raise HomeAssistantError(
             translation_domain=DOMAIN,
             translation_key="permission_denied",
-            translation_placeholders={"permission": "approvals.decide"},
+            translation_placeholders={"permission": permission},
         ) from None
     except McHarborApiError as err:
         _LOGGER.warning("%s failed (%s)", verb, type(err).__name__)
+        if err.reason == "already_decided":
+            raise _refuse("approval_already_decided") from None
         if err.reason in _CLOSED_REASONS:
             raise _refuse("approval_closed") from None
         raise action_failed() from None

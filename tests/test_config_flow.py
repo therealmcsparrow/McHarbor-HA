@@ -309,12 +309,22 @@ async def _loaded(hass, **options):
     return entry
 
 
+def _phone_id(target):
+    """The mobile_app entry id the tests give to the phone behind a notify target."""
+    return "phone-" + target.removeprefix("notify.")
+
+
 async def _notify_services(hass, *names):
     async def handler(call):
         return None
 
     for name in names:
         hass.services.async_register("notify", name, handler)
+        MockConfigEntry(
+            domain="mobile_app",
+            entry_id=_phone_id(f"notify.{name}"),
+            data={"device_name": name.removeprefix("mobile_app_"), "user_id": "u1"},
+        ).add_to_hass(hass)
 
 
 def _keys(form):
@@ -516,7 +526,7 @@ async def test_on_behalf_offered_with_capability(hass):
         )
         assert flow["type"] is FlowResultType.CREATE_ENTRY
         assert entry.options[CONF_APPROVAL_IDENTITY] == "on_behalf"
-        assert entry.options[CONF_PHONE_MAP] == {PIXEL: "alice"}
+        assert entry.options[CONF_PHONE_MAP] == {_phone_id(PIXEL): "alice"}
 
 
 async def test_on_behalf_submit_without_capability_is_refused(hass):
@@ -622,7 +632,39 @@ async def test_phone_map_required_for_phone_map_and_on_behalf(hass, identity):
             hass, form, {**base, CONF_PHONE_MAP: [f"{PIXEL}=alice", f"{IPHONE}=bob"]}
         )
         assert good["type"] is FlowResultType.CREATE_ENTRY
-        assert entry.options[CONF_PHONE_MAP] == {PIXEL: "alice", IPHONE: "bob"}
+        assert entry.options[CONF_PHONE_MAP] == {
+            _phone_id(PIXEL): "alice",
+            _phone_id(IPHONE): "bob",
+        }
+        # The form shows the friendly notify names again, not the stored ids.
+        again = await _open_behaviour(hass, entry)
+        shown = next(k for k in again["data_schema"].schema if k == CONF_PHONE_MAP)
+        assert shown.default() == [f"{PIXEL}=alice", f"{IPHONE}=bob"]
+
+
+async def test_phone_map_refuses_an_unknown_phone_or_a_shared_name(hass):
+    with _server():
+        entry = await _loaded(hass)
+        await _notify_services(hass, "mobile_app_pixel")
+        form = await _open_behaviour(hass, entry)
+        base = {
+            CONF_APPROVAL_IDENTITY: "phone_map",
+            CONF_NOTIFY_TARGETS: [PIXEL],
+            CONF_APPROVER_TARGETS: [PIXEL],
+        }
+        # A phone Home Assistant does not know.
+        unknown = [f"{PIXEL}=alice", "notify.mobile_app_x=bob"]
+        bad = await _configure(hass, form, {**base, CONF_PHONE_MAP: unknown})
+        assert bad["errors"] == {CONF_PHONE_MAP: "unknown_phone"}
+        # Two phones with the same notify name: the name says nothing about who it is.
+        MockConfigEntry(
+            domain="mobile_app",
+            entry_id="phone-twin",
+            data={"device_name": "Pixel", "user_id": "u2"},
+        ).add_to_hass(hass)
+        bad = await _configure(hass, form, {**base, CONF_PHONE_MAP: [f"{PIXEL}=alice"]})
+        assert bad["errors"] == {CONF_PHONE_MAP: "unknown_phone"}
+        assert CONF_PHONE_MAP not in entry.options or entry.options[CONF_PHONE_MAP] == {}
 
 
 async def test_basic_identity_needs_no_phone_map(hass):

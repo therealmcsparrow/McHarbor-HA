@@ -30,12 +30,17 @@ _PERMISSION_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 _MAX_PERMISSION_LEN = 64
 
 
-def _permission_name(err: McHarborPermissionError, fallback: str | None) -> str:
-    """The missing permission's name only; never the raw exception text."""
+def named_permission(err: McHarborPermissionError) -> str | None:
+    """The permission McHarbor says is missing, if it is a plain permission name."""
     name = err.permission
     if isinstance(name, str) and len(name) <= _MAX_PERMISSION_LEN and _PERMISSION_RE.match(name):
         return name
-    return fallback or "unknown"
+    return None
+
+
+def _permission_name(err: McHarborPermissionError, fallback: str | None) -> str:
+    """The missing permission's name only; never the raw exception text."""
+    return named_permission(err) or fallback or "unknown"
 
 
 def action_failed() -> HomeAssistantError:
