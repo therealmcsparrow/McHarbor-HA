@@ -365,6 +365,34 @@ async def test_blueprints_become_valid_automations(hass, path):
     assert validated.validation_status.name == "OK", validated.validation_error
 
 
+@pytest.mark.parametrize(
+    ("severity", "tell_resolved", "expected"),
+    [("critical", True, True), ("info", True, False), ("critical", False, False)],
+)
+async def test_alerts_on_phone_resolved_follows_severity_filter(
+    hass, severity, tell_resolved, expected
+):
+    """A resolved alert is sent only when its severity passes the filter, like the firing one."""
+    from types import SimpleNamespace
+
+    from homeassistant.helpers.template import Template
+
+    doc = _load(BLUEPRINTS / "alerts_on_phone.yaml")
+    choose = next(s for s in _steps(doc["actions"]) if "choose" in s)
+    branch = next(o for o in choose["choose"] if o.get("alias") == "Resolved")
+    template = branch["conditions"][0]["value_template"]
+    trigger = SimpleNamespace(
+        to_state=SimpleNamespace(attributes={"severity": severity, "event_type": "resolved"})
+    )
+    variables = {
+        "kind": "resolved",
+        "severities": ["critical", "warning"],
+        "tell_resolved": tell_resolved,
+        "trigger": trigger,
+    }
+    assert Template(template, hass).async_render(variables) is expected
+
+
 # ---- the README ---------------------------------------------------------------------------
 
 

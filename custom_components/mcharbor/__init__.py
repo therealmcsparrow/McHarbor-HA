@@ -296,6 +296,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             env_id: HostCoordinator(hass, entry, client, env_id)
             for env_id in coordinators
             if result.permissions.has(PERM_HOST_VIEW, env_id)
+            and feature_state(
+                "host", scoped_permissions(result.permissions, env_id), entry.options
+            ).on
         },
     )
     # Only while the alerts feature is on: no polling, events or notifications otherwise.

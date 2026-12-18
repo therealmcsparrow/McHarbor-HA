@@ -92,7 +92,9 @@ actions:
       - alias: Resolved
         conditions:
           - condition: template
-            value_template: "{{ kind == 'resolved' and tell_resolved }}"
+            value_template: >-
+              {{ kind == 'resolved' and tell_resolved
+                 and trigger.to_state.attributes.severity in severities }}
         sequence:
           - action: !input notify_service
             data:

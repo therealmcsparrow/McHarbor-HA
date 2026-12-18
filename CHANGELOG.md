@@ -13,7 +13,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Event entities: Alerts per environment (`firing`, `resolved`) and Approvals per instance (`requested`, `approved`, `denied`, `expired`, `cancelled`, `executed`). The `mcharbor_alert` and `mcharbor_approval` events stay as they were.
 - Five actions: `container_action`, `stack_action`, `acknowledge_alert`, `approve` and `deny`. They take entities as targets. The last three need a Home Assistant administrator, or a call without a user (an automation or script).
 - A `mcharbor_action` event for every action and phone button.
-- Acknowledge alerts, with the new `alerts.acknowledge` permission. It needs the McHarbor 2026.12.02 changes.
+- Acknowledge alerts, with the new `alerts.acknowledge` permission. It needs the first McHarbor release after 2026.12.02 (expected 2026.12.03).
 - Approve with a service-account API key. Deny needs only `approvals.decide`.
 - The option **Who McHarbor records as approver**: `basic` (default), `phone_map` and `on_behalf`. See the README for the limits of each.
 - Phone notifications for alerts (Acknowledge), updates (Install) and approvals (Approve, Deny), with an option to require the phone to be unlocked for Approve and Install. Not available on Android below 12.

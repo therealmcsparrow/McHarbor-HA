@@ -78,8 +78,8 @@ actions:
               title: McHarbor approval
               message: >-
                 {{ trigger.to_state.attributes.requester }} asks for approval on
-                {{ trigger.to_state.attributes.resource }}
-                ({{ trigger.to_state.attributes.environment }}).
+                {{ trigger.to_state.attributes.resource }}{% if trigger.to_state.attributes.environment %}
+                ({{ trigger.to_state.attributes.environment }}){% endif %}.
                 An approver can decide it on their phone.
               data:
                 tag: "{{ tag }}"

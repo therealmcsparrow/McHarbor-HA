@@ -226,13 +226,13 @@ Each feature needs permissions on the API key. In the options (step 2) you can s
 | Container health | `containers.view` | Health and Uptime sensors | On |
 | Backups | `backups.view` | Last backup and Failed backups sensors | On |
 | Maintenance | `environments.view` | Maintenance binary sensor and calendar | On |
-| Alerts | `alerts.view` | Firing alerts sensor, the Alerts event entity and `mcharbor_alert` events | On |
+| Firing alerts sensor | `alerts.view` | Firing alerts sensor, the Alerts event entity and `mcharbor_alert` events | On |
 | Acknowledge alerts | `alerts.view` and `alerts.acknowledge` | The `acknowledge_alert` action, and an Acknowledge button on phone alerts | Off |
 | Approvals | `approvals.view` or `approvals.decide` | The Approvals event entity. With `approvals.decide`, the `deny` action and the Deny phone button. | On |
 | Approve and deny | `approvals.view` or `approvals.decide`, and `approvals.decide` to act; a service-account key | The `approve` action and the Approve phone button. See [Service account setup](#service-account-setup). | Off |
 | Notify about updates | `updates.view`, and notify targets | A phone notification with an Install button | Off |
 | Notify about alerts | `alerts.view`, and notify targets | A phone notification with an Acknowledge button when you can acknowledge | Off |
-| Notify about approvals | `approvals.view` or `approvals.decide`, and approver targets | A phone notification with Approve and Deny buttons | Off |
+| Notify about approvals | `approvals.view` or `approvals.decide`, and approver targets | A phone notification. The Approve button appears only when **Approve and deny** is on and the key is a service-account key. The Deny button appears only when the key has `approvals.decide`. | Off |
 
 An upgrade keeps what you had: everything that existed before stays on, and the new write and notify features start off.
 
@@ -266,7 +266,7 @@ An automation or script has no Home Assistant user. Under `phone_map` and `on_be
 
 A tap on a phone button acts as the Home Assistant user who registered that phone.
 
-Container and stack actions run for any user Home Assistant lets call them. Acknowledge, Approve, Deny and Install need a Home Assistant administrator. The exception is a call with no user, which is how an automation or script runs. So a non-admin who can trigger an administrator's automation can run what that automation does. Do not write automations that approve. If you do, whoever can start them can approve.
+Container and stack actions run for any user Home Assistant lets call them. Acknowledge, Approve and Deny need a Home Assistant administrator, and so does the Install button on a phone notification. The update entity's own install (`update.install`) follows Home Assistant's normal rules for that action, not this one. The exception is a call with no user, which is how an automation or script runs. So a non-admin who can trigger an administrator's automation can run what that automation does. Do not write automations that approve. If you do, whoever can start them can approve.
 
 Every action and every phone button fires a `mcharbor_action` event on the event bus. It tells you what ran and who ran it.
 

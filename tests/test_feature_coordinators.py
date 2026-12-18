@@ -89,6 +89,22 @@ async def test_coordinators_only_when_feature_on(hass):
     client.get_maintenance_windows.assert_not_called()
 
 
+async def test_no_host_coordinator_when_host_feature_off(hass):
+    client = _client()
+    perms = replace(ALL, permissions=ALL.permissions | {"host.view"})
+    entry = await _setup(hass, client, perms=perms, options={CONF_FEATURES: {"host": False}})
+    assert entry.runtime_data.hosts == {}
+    client.get_host_info.assert_not_called()
+    client.get_host_disk.assert_not_called()
+
+
+async def test_host_coordinator_when_feature_on(hass):
+    client = _client()
+    perms = replace(ALL, permissions=ALL.permissions | {"host.view"})
+    entry = await _setup(hass, client, perms=perms)
+    assert set(entry.runtime_data.hosts) == {"1"}
+
+
 async def test_first_reading_is_loaded(hass):
     client = _client()
     entry = await _setup(hass, client)

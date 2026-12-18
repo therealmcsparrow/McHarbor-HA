@@ -55,6 +55,8 @@ triggers:
     id: available
     entity_id: !input update
     to: "on"
+    # Coming back from unavailable is not a new update.
+    not_from: [unavailable, unknown]
   - trigger: time
     id: install
     at: !input install_time
