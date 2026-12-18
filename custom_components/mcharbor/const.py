@@ -25,6 +25,12 @@ CONF_ALERT_NOTIFICATIONS = "alert_notifications"
 # Hours a container or stack must be gone before its device is removed; 0 is never.
 CONF_REMOVE_GONE_HOURS = "remove_gone_hours"
 
+# What to follow (see filters.py). Each is a list of strings; labels are "key=value".
+# An absent or empty list means no restriction.
+CONF_STACKS = "stacks"
+CONF_CONTAINERS = "containers"
+CONF_LABELS = "labels"
+
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
 MIN_UPDATE_INTERVAL_HOURS = 1
 DEFAULT_ALERT_NOTIFICATIONS = True
