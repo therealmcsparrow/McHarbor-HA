@@ -243,6 +243,83 @@ async def test_remove_entry_deletes_issues(hass):
     ) is None
 
 
+TODAY = frozenset(
+    {
+        "environments.view",
+        "containers.view",
+        "stacks.view",
+        "events.view",
+        "host.view",
+        "updates.view",
+        "stacks.manage",
+        "containers.manage",
+        "account.self.manage",
+        "alerts.view",
+    }
+)
+ACK_KEY = Permissions(
+    permissions=TODAY | {"alerts.acknowledge"}, wildcard=False, environments={}
+)
+
+
+def _unused_issue(hass, entry):
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"permission_unused_{entry.entry_id}")
+
+
+async def test_permission_unused_issue_created(hass):
+    entry = make_entry()
+    await setup(hass, entry, make_client(), validation=result(perms=ACK_KEY))
+    assert entry.state is ConfigEntryState.LOADED
+    issue = _unused_issue(hass, entry)
+    assert issue is not None
+    assert issue.severity is ir.IssueSeverity.WARNING
+    assert issue.is_fixable is False
+    assert issue.translation_key == "permission_unused"
+    assert issue.translation_placeholders == {"unused": "alerts.acknowledge (alert_ack)"}
+    assert API_KEY not in str(issue.translation_placeholders)
+
+
+async def test_default_key_no_unused_issue(hass):
+    entry = make_entry()
+    key = Permissions(permissions=TODAY, wildcard=False, environments={})
+    await setup(hass, entry, make_client(), validation=result(perms=key))
+    assert entry.state is ConfigEntryState.LOADED
+    assert _unused_issue(hass, entry) is None
+
+
+async def test_old_mcharbor_setup_ok(hass):
+    # No `kind` and no alerts.acknowledge: the Permissions defaults of an older server.
+    entry = make_entry()
+    old = Permissions.from_api({"permissions": sorted(TODAY), "wildcard": False})
+    assert old.kind == "user"
+    await setup(hass, entry, make_client(), validation=result(perms=old))
+    assert entry.state is ConfigEntryState.LOADED
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"key_too_broad_{entry.entry_id}") is None
+    assert _unused_issue(hass, entry) is None
+
+
+async def test_permission_unused_cleared_when_feature_on(hass):
+    entry = make_entry()
+    await setup(hass, entry, make_client(), validation=result(perms=ACK_KEY))
+    assert _unused_issue(hass, entry) is not None
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "features": {"alert_ack": True}}
+    )
+    with patched(make_client(), validation=result(perms=ACK_KEY)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert _unused_issue(hass, entry) is None
+
+
+async def test_permission_unused_removed_on_entry_remove(hass):
+    entry = make_entry()
+    await setup(hass, entry, make_client(), validation=result(perms=ACK_KEY))
+    assert _unused_issue(hass, entry) is not None
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert _unused_issue(hass, entry) is None
+
+
 async def test_setup_failure_cleans_up(hass):
     entry = make_entry()
     entry.add_to_hass(hass)

@@ -50,6 +50,7 @@ from .const import (
 )
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
+from .features import unused_permissions
 from .live import EventListener
 from .policy import ALLOWED_PERMISSIONS, Verdict
 
@@ -65,6 +66,7 @@ PLATFORMS: list[Platform] = [
 
 ISSUE_KEY_TOO_BROAD = "key_too_broad"
 ISSUE_KEY_TOO_BROAD_COMMERCIAL = "key_too_broad_commercial"
+ISSUE_KEY_PERMISSION_UNUSED = "permission_unused"
 _MAX_PLACEHOLDER_LEN = 200
 
 
@@ -130,8 +132,31 @@ def _update_interval_hours(entry: ConfigEntry) -> int:
 
 
 def _delete_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    for key in (ISSUE_KEY_TOO_BROAD, ISSUE_KEY_TOO_BROAD_COMMERCIAL):
+    for key in (ISSUE_KEY_TOO_BROAD, ISSUE_KEY_TOO_BROAD_COMMERCIAL, ISSUE_KEY_PERMISSION_UNUSED):
         ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, key))
+
+
+def _apply_unused_permissions(
+    hass: HomeAssistant, entry: ConfigEntry, perms: Permissions
+) -> None:
+    """Warn about held permissions no enabled feature uses; the integration keeps running."""
+    unused = unused_permissions(perms, entry.options)
+    issue_id = _issue_id(entry, ISSUE_KEY_PERMISSION_UNUSED)
+    if not unused:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+    text = ", ".join(f"{perm} ({feature})" for perm, feature in unused.items())
+    if len(text) > _MAX_PLACEHOLDER_LEN:
+        text = text[: _MAX_PLACEHOLDER_LEN - 1] + "…"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=ISSUE_KEY_PERMISSION_UNUSED,
+        translation_placeholders={"unused": text},
+    )
 
 
 def _apply_verdict(hass: HomeAssistant, entry: ConfigEntry, result: ValidationResult) -> None:
@@ -185,6 +210,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         _refuse_commercial(hass, entry)
         raise ConfigEntryError("API key is too broad for this install")
     _apply_verdict(hass, entry, result)
+    _apply_unused_permissions(hass, entry, result.permissions)
 
     session = async_get_clientsession(hass, verify_ssl=verify_ssl)
     client = McHarborClient(session, url, api_key, verify_ssl=verify_ssl, user_agent=USER_AGENT)
