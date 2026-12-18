@@ -298,7 +298,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
             hass, client, entry, {e: i.name or e for e, i in data.environment_info.items()}
         )
     _create_feature_coordinators(hass, entry, data, result.permissions)
-    data.approvals =ApprovalTracker(hass, entry, client, data)
+    data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
     try:
@@ -403,7 +403,7 @@ async def _async_cleanup(data: McHarborData) -> None:
         coordinators.append(data.alerts)
     if data.approvals_feed is not None:
         coordinators.append(data.approvals_feed)
-    coordinators +=[*data.health.values(), *data.backups.values()]
+    coordinators += [*data.health.values(), *data.backups.values()]
     if data.maintenance is not None:
         coordinators.append(data.maintenance)
     for coordinator in coordinators:

@@ -38,6 +38,8 @@ EVENT_TYPES = [REQUESTED, *STATUS_EVENTS.values()]
 _PENDING = "pending"
 # A request that is decided but not finished: it is asked about again on the next poll.
 _IN_FLIGHT = frozenset({_PENDING, "approved", "executing"})
+# Statuses a request can only reach after it was approved.
+_PAST_APPROVAL = frozenset({"executing", "executed"})
 # Consecutive failed lookups of one request before it is given up.
 _MAX_LOOKUP_FAILURES = 5
 
@@ -132,6 +134,10 @@ class ApprovalsCoordinator(FeatureCoordinator[dict[str, Approval]]):
                 del self._open[approval_id]  # unknown to this release: never fired
                 continue
             item.approval = current
+            if status in _PAST_APPROVAL and item.last == _PENDING:
+                # The poll skipped `approved` (McHarbor goes approved -> executed directly).
+                announce.append((current, STATUS_EVENTS["approved"]))
+                item.last = "approved"
             if status in STATUS_EVENTS and status != item.last:
                 announce.append((current, STATUS_EVENTS[status]))
             if status in _IN_FLIGHT:

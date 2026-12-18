@@ -4,21 +4,26 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_capture_events
 
 from custom_components.mcharbor.api.errors import McHarborConnectionError
+from custom_components.mcharbor.cleanup import remove_disabled_feature_entities
 from custom_components.mcharbor.const import (
     CONF_CONTAINERS,
+    CONF_FEATURES,
     CONF_REMOVE_GONE_HOURS,
     CONF_STACKS,
     DOMAIN,
 )
 from tests._setup import (
     IID,
+    NARROW,
     container,
     env,
     make_client,
@@ -265,6 +270,44 @@ async def test_cleanup_judges_the_read_environment_and_spares_the_unread_one(has
         await hass.async_block_till_done()
     assert _device(hass, entry, f"{IID}_stack_dropme") is None
     assert _device(hass, entry, f"{IID}_stack_other") is None
+
+
+async def test_instance_entities_are_judged_by_the_whole_key(hass):
+    # approvals.view is held only in environment "2", which this entry does not follow. The
+    # instance device is judged by the key as a whole, so its approvals entity stays; the
+    # union over the followed environments alone would not hold the feature and drop it.
+    perms = replace(NARROW, environments={"2": frozenset({"approvals.view"})})
+    entry = make_entry()
+    client = _two_stacks()
+    await setup(hass, entry, client, validation=result(perms=perms))
+    registry = er.async_get(hass)
+    assert registry.async_get("event.mcharbor_approvals") is not None
+    # The platform adds a removed entity again, so watch the registry for the removal itself.
+    changes = async_capture_events(hass, er.EVENT_ENTITY_REGISTRY_UPDATED)
+    with patched(client, validation=result(perms=perms)):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    removed = [e for e in changes if e.data["action"] == "remove"]
+    assert not [e for e in removed if e.data["entity_id"] == "event.mcharbor_approvals"]
+    assert registry.async_get("event.mcharbor_approvals") is not None
+
+
+async def test_instance_entities_are_judged_without_environments(hass):
+    entry = make_entry(**{CONF_FEATURES: {"approvals": False}})
+    entry.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, IID)}
+    )
+    kept = entities.async_get_or_create(
+        "event", DOMAIN, f"{IID}_approvals", config_entry=entry, device_id=device.id
+    )
+    data = SimpleNamespace(
+        instance_id=IID, permissions=NARROW, environments={}, environment_info={}
+    )
+    remove_disabled_feature_entities(entities, devices, entry, data)
+    assert entities.async_get(kept.entity_id) is None
 
 
 async def test_cleanup_leaves_gone_devices_to_the_gone_remover(hass):

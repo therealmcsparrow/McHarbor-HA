@@ -212,21 +212,76 @@ async def test_terminal_statuses_fire_once(hass, status):
     client.get_approval.assert_not_awaited()
 
 
+def _record(entry) -> list[str]:
+    """Every event type the coordinator announces from now on."""
+    seen: list[str] = []
+    entry.runtime_data.approvals_feed.async_add_transition_listener(
+        lambda _approval, event_type: seen.append(event_type)
+    )
+    return seen
+
+
 async def test_unknown_status_not_fired(hass):
     entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
     await _poll(hass, entry, client, [approval()])
-    assert hass.states.get(APPROVALS).attributes["event_type"] == "requested"
+    assert seen == ["requested"]
 
-    # `executing` is a real server status without an event type, and an unknown one never is.
-    await _poll(hass, entry, client, [], left=approval("executing"))
-    assert hass.states.get(APPROVALS).attributes["event_type"] == "requested"
+    # An unknown status is never fired, and it is dropped: not asked about again.
     await _poll(hass, entry, client, [], left=approval("teleported"))
-    assert hass.states.get(APPROVALS).attributes["event_type"] == "requested"
-
-    # An unknown status is dropped: it is not asked about again.
+    assert seen == ["requested"]
     client.get_approval.reset_mock()
     await _poll(hass, entry, client, [])
     client.get_approval.assert_not_awaited()
+    assert seen == ["requested"]
+
+
+async def test_executing_alone_fires_nothing(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("executing"))
+    await _poll(hass, entry, client, [], left=approval("executing"))
+    assert "executing" not in seen
+    assert seen == ["requested", "approved"]
+
+
+async def test_pending_to_executed_fires_approved_first(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("executed"))
+    assert seen == ["requested", "approved", "executed"]
+
+
+async def test_pending_to_executing_to_executed_fires_each_once(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("executing"))
+    await _poll(hass, entry, client, [], left=approval("executed"))
+    assert seen == ["requested", "approved", "executed"]
+
+
+async def test_approved_then_executed_does_not_repeat_approved(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("approved"))
+    await _poll(hass, entry, client, [], left=approval("executed"))
+    assert seen == ["requested", "approved", "executed"]
+
+
+async def test_repeated_polls_fire_each_event_once(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    for _ in range(3):
+        await _poll(hass, entry, client, [], left=approval("approved"))
+    assert seen == ["requested", "approved"]
+    await _poll(hass, entry, client, [], left=approval("executed"))
+    await _poll(hass, entry, client, [], left=approval("executed"))
+    assert seen == ["requested", "approved", "executed"]
 
 
 async def test_executing_then_executed_fires_executed(hass):

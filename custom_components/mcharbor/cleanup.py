@@ -155,8 +155,6 @@ def remove_disabled_feature_entities(
         env_id: entity_features(scoped_permissions(data.permissions, env_id), entry.options)
         for env_id in data.environments
     }
-    if not enabled:
-        return
     anywhere = frozenset().union(*enabled.values())
     # The instance device's entities (approvals) are judged by the key as a whole.
     instance = entity_features(data.permissions, entry.options)
@@ -174,6 +172,8 @@ def remove_disabled_feature_entities(
             continue
         if device_kind == DEVICE_INSTANCE:
             allowed = instance
+        elif not enabled:
+            continue  # no environment was set up: nothing to judge the others by
         else:
             allowed = anywhere if env_id is None else enabled[env_id]
         if feature not in allowed:
