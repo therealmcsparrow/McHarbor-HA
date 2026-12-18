@@ -38,7 +38,6 @@ from .api.errors import (
 )
 from .api.models import Environment, Permissions
 from .const import (
-    ALLOWED_PERMISSIONS,
     CONF_ALERT_NOTIFICATIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
@@ -56,7 +55,13 @@ from .const import (
     REQUIRED_PERMISSIONS,
     USER_AGENT,
 )
-from .policy import Verdict, key_scope_verdict, missing_required, version_supported
+from .policy import (
+    ALLOWED_PERMISSIONS,
+    Verdict,
+    key_scope_verdict,
+    missing_required,
+    version_supported,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -219,7 +224,7 @@ class _ValidatingMixin:
             placeholders = {"permissions": _cap(", ".join(err.missing))}
         except KeyTooBroad:
             error = "key_too_broad"
-            placeholders = {"allowed": ", ".join(ALLOWED_PERMISSIONS)}
+            placeholders = {"allowed": ", ".join(sorted(ALLOWED_PERMISSIONS))}
         except Exception:  # noqa: BLE001 - last resort, never show details to the user
             # The key is only a local variable of validate_connection, never in the message.
             _LOGGER.exception("Unexpected error validating McHarbor connection")

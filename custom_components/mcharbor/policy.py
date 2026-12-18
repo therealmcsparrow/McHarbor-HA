@@ -6,11 +6,14 @@ from enum import StrEnum
 
 from .api.models import Permissions, parse_version
 from .const import (
-    ALLOWED_PERMISSIONS,
     MIN_MCHARBOR_VERSION,
     REQUIRED_PERMISSIONS,
     WARN_TIERS,
 )
+from .features import allowed_permissions
+
+# Permissions the key may hold (key-scope policy), derived from the feature table.
+ALLOWED_PERMISSIONS: frozenset[str] = allowed_permissions()
 
 
 class Verdict(StrEnum):
@@ -23,7 +26,7 @@ def is_over_broad(perms: Permissions) -> bool:
     """True if the key is a wildcard or holds anything outside the allowlist."""
     if perms.wildcard:
         return True
-    allowed = set(ALLOWED_PERMISSIONS)
+    allowed = ALLOWED_PERMISSIONS
     if not perms.permissions <= allowed:
         return True
     return any(not env_perms <= allowed for env_perms in perms.environments.values())

@@ -65,19 +65,7 @@ REQUIRED_PERMISSIONS = (
     "events.view",
 )
 
-# Allowlist of permissions the key may hold (key-scope policy).
-ALLOWED_PERMISSIONS = (
-    "environments.view",
-    "containers.view",
-    "containers.manage",
-    "stacks.view",
-    "stacks.manage",
-    "events.view",
-    "alerts.view",
-    "account.self.manage",
-    "host.view",
-    "updates.view",
-)
+# The allowlist of permissions the key may hold lives in features.py (policy.ALLOWED_PERMISSIONS).
 
 # License tiers: warn on these, refuse on those.
 WARN_TIERS = ("homelab", "non_commercial", "unlicensed")

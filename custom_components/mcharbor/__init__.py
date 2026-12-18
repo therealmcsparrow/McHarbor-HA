@@ -34,7 +34,6 @@ from .config_flow import (
     validate_connection,
 )
 from .const import (
-    ALLOWED_PERMISSIONS,
     CONF_API_KEY,
     CONF_ENVIRONMENTS,
     CONF_REMOVE_GONE_HOURS,
@@ -52,7 +51,7 @@ from .const import (
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
 from .live import EventListener
-from .policy import Verdict
+from .policy import ALLOWED_PERMISSIONS, Verdict
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,10 +100,9 @@ def _issue_id(entry: ConfigEntry, key: str) -> str:
 
 def _extra_permissions(perms: Permissions) -> str:
     """Names of permissions outside the allowlist (never the key itself)."""
-    allowed = set(ALLOWED_PERMISSIONS)
-    extra = set(perms.permissions) - allowed
+    extra = set(perms.permissions) - ALLOWED_PERMISSIONS
     for env_perms in perms.environments.values():
-        extra |= set(env_perms) - allowed
+        extra |= set(env_perms) - ALLOWED_PERMISSIONS
     names = sorted(extra)
     if perms.wildcard:
         names.insert(0, "*")
