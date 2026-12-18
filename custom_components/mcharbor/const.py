@@ -99,6 +99,8 @@ EVENT_APPROVAL = "mcharbor_approval"
 EVENT_ACTION = "mcharbor_action"
 ACTION_SOURCE_SERVICE = "action"
 ACTION_SOURCE_NOTIFICATION = "notification"
+# Most phone-button tokens one config entry keeps open; the oldest go first.
+MAX_OPEN_TOKENS = 200
 ACTION_RESULT_DONE = "done"
 ACTION_RESULT_HELD = "held"
 ACTION_RESULT_DENIED = "denied"

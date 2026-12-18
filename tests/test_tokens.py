@@ -78,6 +78,32 @@ def test_prune_drops_the_expired_tokens():
     assert tokens.consume(old, NOW) is None
 
 
+def test_the_oldest_token_goes_first_at_the_cap():
+    tokens = ActionTokens(max_open=3)
+    minted = [_mint(tokens) for _ in range(5)]
+    assert len(tokens) == 3
+    assert [tokens.consume(t, NOW) is not None for t in minted] == [False, False, True, True, True]
+
+
+def test_revoke_drops_every_token_of_one_notification_only():
+    tokens = ActionTokens()
+    mine = [_mint(tokens), _mint(tokens)]
+    other = tokens.mint("ACK", "entry-1", "a1", "mcharbor_alert_a1", frozenset({"u"}), LATER)
+    assert tokens.revoke("mcharbor_approval_ap1") == 2
+    assert len(tokens) == 1
+    assert all(tokens.consume(t, NOW) is None for t in mine)
+    assert tokens.consume(other, NOW) is not None
+    assert tokens.revoke("nothing") == 0
+
+
+def test_the_binding_keeps_the_phone_entry_id():
+    tokens = ActionTokens()
+    token = _mint(tokens, device="notify.mobile_app_pixel", phone_entry_id="phone-1")
+    binding = tokens.consume(token, NOW)
+    assert binding is not None
+    assert binding.phone_entry_id == "phone-1"
+
+
 def test_the_repr_never_shows_a_token():
     tokens = ActionTokens()
     token = _mint(tokens)

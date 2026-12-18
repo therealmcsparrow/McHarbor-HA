@@ -27,13 +27,19 @@ class Binding:
     device: str | None = None
     # A name for the outcome text ("Approved: media"); never a secret.
     label: str = ""
+    # The `mobile_app` config entry of the phone: the phone is that entry, not its name.
+    phone_entry_id: str | None = None
 
 
 class ActionTokens:
-    """Mints and consumes tokens. A token works once, whatever the caller decides next."""
+    """Mints and consumes tokens. A token works once, whatever the caller decides next.
 
-    def __init__(self) -> None:
-        self._bindings: dict[str, Binding] = {}
+    With `max_open`, minting beyond that many open tokens drops the oldest first.
+    """
+
+    def __init__(self, max_open: int | None = None) -> None:
+        self._bindings: dict[str, Binding] = {}  # in the order they were minted
+        self._max_open = max_open
 
     def __len__(self) -> int:
         return len(self._bindings)
@@ -53,6 +59,7 @@ class ActionTokens:
         *,
         device: str | None = None,
         label: str = "",
+        phone_entry_id: str | None = None,
     ) -> str:
         """A new token for one button."""
         while True:
@@ -60,9 +67,27 @@ class ActionTokens:
             if token not in self._bindings:
                 break
         self._bindings[token] = Binding(
-            verb, entry_id, object_id, tag, frozenset(allowed_users), expires_at, device, label
+            verb,
+            entry_id,
+            object_id,
+            tag,
+            frozenset(allowed_users),
+            expires_at,
+            device,
+            label,
+            phone_entry_id,
         )
+        if self._max_open is not None:
+            while len(self._bindings) > max(self._max_open, 1):
+                del self._bindings[next(iter(self._bindings))]
         return token
+
+    def revoke(self, tag: str) -> int:
+        """Drop every token of one notification; how many were open."""
+        found = [t for t, b in self._bindings.items() if b.tag == tag]
+        for token in found:
+            del self._bindings[token]
+        return len(found)
 
     def consume(self, token: str, now: datetime) -> Binding | None:
         """The binding of `token`, or None if it is unknown, used or expired.

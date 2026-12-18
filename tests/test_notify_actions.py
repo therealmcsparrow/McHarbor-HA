@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from homeassistant.auth.const import GROUP_ID_READ_ONLY
 from homeassistant.core import Context
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -21,6 +22,7 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 
+from custom_components.mcharbor import notify_actions
 from custom_components.mcharbor.api.errors import McHarborConnectionError
 from custom_components.mcharbor.api.models import UpdateInfo
 from custom_components.mcharbor.const import (
@@ -286,14 +288,18 @@ async def test_deny_decides_once(hass, hass_admin_user):
 
 async def test_forged_unknown_token_noop(hass, hass_admin_user):
     env = await _env(hass, hass_admin_user)
-    await _approve_token(env)
+    approve, _deny, tag = await _approve_token(env)
     sent = len(env.calls)
     events = _audit(hass)
+    # The real tag and the bound user: only the unknown token can be what refuses these.
     for action in ("MCHARBOR_APPROVE_forged", "MCHARBOR_APPROVE_", "MCHARBOR_", "MCHARBOR_X_y_z"):
-        await env.tap(action, hass_admin_user, "t")
+        await env.tap(action, hass_admin_user, tag)
     env.client.decide_approval.assert_not_awaited()
     assert len(env.calls) == sent  # silent: no notification is changed
     assert [e.data["result"] for e in events] == ["denied"] * 4
+    # The forged taps spent nothing: the real button still works, once.
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_awaited_once()
 
 
 async def test_other_events_are_ignored(hass, hass_admin_user):
@@ -375,12 +381,18 @@ async def test_expired_noop(hass, hass_admin_user, freezer):
     assert [e.data["result"] for e in events] == ["denied"]
 
 
-async def test_non_admin_noop(hass, hass_read_only_user):
-    env = await _env(hass, hass_read_only_user)
+async def _demote(hass, user):
+    """The user stops being an administrator after the buttons were sent."""
+    await hass.auth.async_update_user(user, group_ids=[GROUP_ID_READ_ONLY])
+
+
+async def test_non_admin_noop(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
     approve, _deny, tag = await _approve_token(env)
+    await _demote(hass, hass_admin_user)
     events = _audit(hass)
     sent = len(env.calls)
-    await env.tap(approve, hass_read_only_user, tag)
+    await env.tap(approve, hass_admin_user, tag)
     env.client.decide_approval.assert_not_awaited()
     assert [e.data["result"] for e in events] == ["denied"]
     assert len(env.calls) == sent
@@ -487,13 +499,14 @@ async def test_install_of_an_update_that_is_gone_does_nothing(hass, hass_admin_u
     env.client.recreate_container.assert_not_awaited()
 
 
-async def test_install_by_a_non_admin_noop(hass, hass_read_only_user):
-    env = await _env(hass, hass_read_only_user)
+async def test_install_by_a_non_admin_noop(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
     env.client.check_container_updates.return_value = {"id-plex": UpdateInfo(True, SHA_A, SHA_B)}
     await env.entry.runtime_data.updates["1"].async_refresh()
     await hass.async_block_till_done()
     buttons, tag = _last_request(env)
-    await env.tap(buttons["Install"]["action"], hass_read_only_user, tag)
+    await _demote(hass, hass_admin_user)
+    await env.tap(buttons["Install"]["action"], hass_admin_user, tag)
     env.client.recreate_container.assert_not_awaited()
 
 
@@ -600,5 +613,270 @@ async def test_a_refused_decision_also_replaces_the_buttons(hass, hass_admin_use
     assert _data(outcome)["tag"] == tag
     assert "actions" not in _data(outcome) or _data(outcome)["actions"] == []
     assert "Could not" in outcome.data["message"]
+
+
+# ---- the phone is bound by its entry, not only by its name -----------------------------------
+
+
+async def _two_phones(hass, user):
+    """The env with its pixel, plus a tablet of the same user; the tablet service is mocked."""
+    env = await _env(hass, user)
+    tablet_calls = async_mock_service(hass, "notify", "mobile_app_tablet")
+    _phone(hass, user, "Tablet")
+    return env, tablet_calls
+
+
+def _rename(hass, entry_id, name):
+    entry = hass.config_entries.async_get_entry(entry_id)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "device_name": name})
+
+
+async def test_names_swapped_between_two_phones_of_one_user_is_refused(hass, hass_admin_user):
+    env, tablet_calls = await _two_phones(hass, hass_admin_user)
+    approve, _deny, tag = await _approve_token(env)
+    _rename(hass, "phone-pixel", "Tablet")
+    _rename(hass, "phone-tablet", "Pixel")
+    events = _audit(hass)
+    sent = len(env.calls)
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
+    assert [e.data["result"] for e in events] == ["denied"]
+    assert len(env.calls) == sent  # nobody who now owns the name is told anything
+    assert tablet_calls == []
+
+
+async def test_a_phone_moved_to_another_user_is_refused(hass, hass_admin_user, hass_owner_user):
+    env = await _env(hass, hass_admin_user)
+    approve, deny, tag = await _approve_token(env)
+    pixel = hass.config_entries.async_get_entry("phone-pixel")
+    hass.config_entries.async_update_entry(
+        pixel, data={**pixel.data, "user_id": hass_owner_user.id}
+    )
+    events = _audit(hass)
+    sent = len(env.calls)
+    await env.tap(approve, hass_admin_user, tag)  # the user the button was sent to
+    await env.tap(deny, hass_owner_user, tag)  # the user the phone belongs to now
+    env.client.decide_approval.assert_not_awaited()
+    assert [e.data["result"] for e in events] == ["denied", "denied"]
+    assert len(env.calls) == sent
+
+
+async def test_a_phone_that_is_no_longer_there_is_refused(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    approve, _deny, tag = await _approve_token(env)
+    pixel = hass.config_entries.async_get_entry("phone-pixel")
+    # No device name: the entry is no phone any more (removing it loads the whole integration).
+    hass.config_entries.async_update_entry(pixel, data={"user_id": hass_admin_user.id})
+    events = _audit(hass)
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
+    assert [e.data["result"] for e in events] == ["denied"]
+
+
+async def test_a_name_taken_by_a_second_phone_after_the_send_is_refused(
+    hass, hass_admin_user, hass_owner_user
+):
+    env = await _env(hass, hass_admin_user)
+    approve, _deny, tag = await _approve_token(env)
+    MockConfigEntry(  # a second phone with the same name appears
+        domain="mobile_app",
+        entry_id="phone-other",
+        data={"user_id": hass_owner_user.id, "device_name": "Pixel"},
+    ).add_to_hass(hass)
+    sent = len(env.calls)
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
+    assert len(env.calls) == sent
+
+
+async def test_the_binding_holds_the_phone_entry_id(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    approve, _deny, _tag = await _approve_token(env)
+    token = approve.removeprefix("MCHARBOR_APPROVE_")
+    binding = env.entry.runtime_data.notify.tokens.consume(token, dt_util.utcnow())
+    assert binding.phone_entry_id == "phone-pixel"
+    assert binding.device == PIXEL
+
+
+# ---- who gets buttons ------------------------------------------------------------------------
+
+
+async def test_a_phone_of_a_non_admin_is_told_but_gets_no_buttons(hass, hass_read_only_user):
+    env = await _env(hass, hass_read_only_user)
+    await env.firing(alert())
+    assert len(env.calls) == 1  # alerts go to the notify targets, whoever owns the phone
+    assert _buttons(env.calls[0]) == {}
+    await env.request(approval())
+    assert len(env.calls) == 2
+    assert _buttons(env.calls[1]) == {}
+    assert len(env.entry.runtime_data.notify.tokens) == 0  # nothing was minted
+
+
+async def test_a_phone_of_an_inactive_admin_gets_no_buttons(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    await hass.auth.async_update_user(hass_admin_user, is_active=False)
+    await env.firing(alert())
+    assert len(env.calls) == 1
+    assert _buttons(env.calls[0]) == {}
+    assert len(env.entry.runtime_data.notify.tokens) == 0
+
+
+# ---- the token store is bounded --------------------------------------------------------------
+
+
+async def test_a_token_never_outlives_a_day(hass, hass_admin_user, freezer):
+    env = await _env(hass, hass_admin_user)
+    far = dt_util.utcnow() + timedelta(days=10)
+    await env.request(replace(approval(), expires_at=far))
+    buttons, tag = _last_request(env)
+    freezer.move_to(dt_util.utcnow() + timedelta(hours=25))
+    events = _audit(hass)
+    await env.tap(buttons["Approve"]["action"], hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
+    assert [e.data["result"] for e in events] == ["denied"]
+
+
+async def test_the_oldest_tokens_go_first_at_the_cap(hass, hass_admin_user, monkeypatch):
+    monkeypatch.setattr(notify_actions, "MAX_OPEN_TOKENS", 4)
+    env = await _env(hass, hass_admin_user)
+    await env.request(approval("ap1"))
+    first, first_tag = _last_request(env)
+    await env.request(approval("ap1"), approval("ap2"))
+    await env.request(approval("ap1"), approval("ap2"), approval("ap3"))
+    last, last_tag = _last_request(env)
+    assert len(env.entry.runtime_data.notify.tokens) == 4
+    await env.tap(first["Approve"]["action"], hass_admin_user, first_tag)
+    env.client.decide_approval.assert_not_awaited()  # evicted
+    await env.tap(last["Approve"]["action"], hass_admin_user, last_tag)
+    env.client.decide_approval.assert_awaited_once()
+
+
+async def test_the_cap_is_a_constant():
+    from custom_components.mcharbor.const import MAX_OPEN_TOKENS
+
+    assert MAX_OPEN_TOKENS == 200
+
+
+async def test_tokens_end_when_the_request_is_decided_elsewhere(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    approve, _deny, tag = await _approve_token(env)
+    assert len(env.entry.runtime_data.notify.tokens) == 2
+    env.client.get_approvals.return_value = []
+    env.client.get_approval.return_value = replace(approval(), status="denied")
+    await env.entry.runtime_data.approvals_feed.async_refresh()
+    await hass.async_block_till_done()
+    assert len(env.entry.runtime_data.notify.tokens) == 0
+    events = _audit(hass)
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
+    assert [e.data["result"] for e in events] == ["denied"]  # an unknown token now
+
+
+async def test_tokens_end_when_the_alert_resolves(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    await env.firing(alert("a1"), alert("a2"))
+    assert len(env.entry.runtime_data.notify.tokens) == 2
+    await env.firing(alert("a2"))  # a1 resolved: only its token goes
+    assert len(env.entry.runtime_data.notify.tokens) == 1
+
+
+# ---- what the requester controls is shown as text --------------------------------------------
+
+
+async def test_requester_text_cannot_carry_markup(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    hostile = replace(
+        approval(), resource_name="<b>media</b> & co", path="/x<script>alert(1)</script>"
+    )
+    await env.request(hostile)
+    call = env.calls[-1]
+    text = call.data["message"] + call.data.get("title", "")
+    assert "<" not in text and ">" not in text
+    assert "&lt;b&gt;media&lt;/b&gt; &amp; co" in text
+    await env.firing(
+        replace(alert(), alert_name="<i>CPU</i>", subject_name="<a href=x>plex</a>", message="a&b<")
+    )
+    call = env.calls[-1]
+    text = call.data["message"] + call.data.get("title", "")
+    assert "<" not in text and ">" not in text
+    assert "a&amp;b&lt;" in text
+
+
+async def test_the_outcome_text_cannot_carry_markup_either(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    await env.request(replace(approval(), resource_name="<b>media</b>"))
+    buttons, tag = _last_request(env)
+    await env.tap(buttons["Approve"]["action"], hass_admin_user, tag)
+    message = env.calls[-1].data["message"]
+    assert "<" not in message and ">" not in message
+    assert "&lt;b&gt;media&lt;/b&gt;" in message
+
+
+async def test_every_notification_is_private_on_the_lock_screen(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    await env.request(approval())
+    assert _data(env.calls[-1])["visibility"] == "private"
+    await env.firing(alert())
+    assert _data(env.calls[-1])["visibility"] == "private"
+    env.client.check_container_updates.return_value = {"id-plex": UpdateInfo(True, SHA_A, SHA_B)}
+    await env.entry.runtime_data.updates["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert _data(env.calls[-1])["visibility"] == "private"
+    buttons, tag = _last_request(env)
+    await env.tap(buttons["Install"]["action"], hass_admin_user, tag)
+    assert _data(env.calls[-1])["visibility"] == "private"  # the outcome too
+
+
+# ---- audit and log details -------------------------------------------------------------------
+
+
+async def test_an_early_refusal_names_the_entity_like_a_run_does(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    approve, deny, tag = await _approve_token(env)
+    events = _audit(hass)
+    await env.tap(deny, hass_admin_user, "wrong-tag")  # refused early
+    await env.tap(approve, hass_admin_user, tag)  # runs
+    refused, ran = events
+    assert refused.data["result"] == "denied"
+    assert ran.data["target"].startswith("event.")
+    assert refused.data["target"] == ran.data["target"]
+    assert refused.data["target"] != "ap1"
+
+
+async def test_an_early_refusal_of_an_acknowledge_names_the_entity(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    await env.firing(alert("a1"))
+    first, tag1 = _last_request(env)
+    await env.firing(alert("a1"), alert("a2"))
+    second, tag2 = _last_request(env)
+    events = _audit(hass)
+    await env.tap(first["Acknowledge"]["action"], hass_admin_user, "wrong-tag")
+    await env.tap(second["Acknowledge"]["action"], hass_admin_user, tag2)
+    refused, ran = events
+    assert ran.data["target"].startswith("event.")
+    assert refused.data["target"] == ran.data["target"]
+
+
+async def test_a_shared_notify_name_logs_one_warning_per_send(
+    hass, hass_admin_user, hass_owner_user, caplog
+):
+    env = await _env(hass, hass_admin_user)
+    MockConfigEntry(
+        domain="mobile_app",
+        entry_id="phone-other",
+        data={"user_id": hass_owner_user.id, "device_name": "Pixel"},
+    ).add_to_hass(hass)
+    caplog.clear()
+    await env.request(approval())
+    warnings = [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and r.name == notify_actions.__name__
+    ]
+    assert len(warnings) == 1
+    text = warnings[0].getMessage()
+    assert PIXEL in text
+    assert "MCHARBOR_" not in text
+    assert hass_admin_user.name not in text and hass_owner_user.name not in text
+    assert "phone-" not in text
 
 
