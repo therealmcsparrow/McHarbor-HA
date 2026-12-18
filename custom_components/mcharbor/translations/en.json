@@ -71,6 +71,20 @@
     "calendar": {
       "maintenance_calendar": { "name": "Maintenance" }
     },
+    "event": {
+      "alerts": {
+        "name": "Alerts",
+        "state_attributes": {
+          "event_type": { "state": { "firing": "Firing", "resolved": "Resolved" } },
+          "alert": { "name": "Alert" },
+          "alert_name": { "name": "Alert name" },
+          "severity": { "name": "Severity" },
+          "subject": { "name": "Subject" },
+          "message": { "name": "Message" },
+          "can_acknowledge": { "name": "Can acknowledge" }
+        }
+      }
+    },
     "button": {
       "restart": { "name": "Restart" },
       "start_all_containers": { "name": "Start all containers" },

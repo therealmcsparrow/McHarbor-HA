@@ -147,16 +147,17 @@ def test_estimate_matches_fixture():
     snap = _fixture_env()
     # Environment: connected + 5 counts = 6. Stack: status = 1. Containers: 3 sensors each.
     assert estimate([snap], ALL, CORE) == Counts(devices=4, entities=6 + 1 + 3 + 3)
-    # All features: env +11 host +1 alerts +3 bulk buttons; stack +switch +button +update;
-    # plex +switch +button +update; mcharbor is protected (no switch/button/update).
-    assert estimate([snap], ALL, EVERYTHING) == Counts(devices=4, entities=21 + 4 + 6 + 3)
+    # All features: env +11 host +2 alerts (sensor, event) +3 bulk buttons; stack +switch
+    # +button +update; plex +switch +button +update; mcharbor is protected (no
+    # switch/button/update).
+    assert estimate([snap], ALL, EVERYTHING) == Counts(devices=4, entities=22 + 4 + 6 + 3)
 
 
 def test_estimate_per_feature():
     snap = _fixture_env()
     base = estimate([snap], ALL, CORE).entities
     assert estimate([snap], ALL, {"host"}).entities == base + 11
-    assert estimate([snap], ALL, {"alerts"}).entities == base + 1
+    assert estimate([snap], ALL, {"alerts"}).entities == base + 2
     assert estimate([snap], ALL, {"updates"}).entities == base + 2
     assert estimate([snap], ALL, {"stack_control"}).entities == base + 2
     assert estimate([snap], ALL, {"container_control"}).entities == base + 3 + 2
@@ -178,7 +179,7 @@ def test_estimate_applies_selection_to_stacks_and_containers_only():
     # plex followed, and with it its stack; mcharbor and nothing else dropped; env stays.
     assert estimate([snap], sel, CORE) == Counts(devices=3, entities=6 + 1 + 3)
     none = _sel(stacks={"nothing"})
-    assert estimate([snap], none, EVERYTHING) == Counts(devices=1, entities=21)
+    assert estimate([snap], none, EVERYTHING) == Counts(devices=1, entities=22)
 
 
 def test_estimate_stack_selected_by_name_without_container_match():

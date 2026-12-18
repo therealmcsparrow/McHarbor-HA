@@ -212,7 +212,10 @@ BACKUP_ENTITIES = frozenset(
 MAINTENANCE_ENTITIES = frozenset(
     {"binary_sensor|inst-1_1_maintenance", "calendar|inst-1_1_maintenance_calendar"}
 )
-ADDED_BY_DEFAULT = HEALTH_ENTITIES | BACKUP_ENTITIES | MAINTENANCE_ENTITIES
+ALERT_EVENT_ENTITIES = frozenset({"event|inst-1_1_alerts"})
+ADDED_BY_DEFAULT = (
+    HEALTH_ENTITIES | BACKUP_ENTITIES | MAINTENANCE_ENTITIES | ALERT_EVENT_ENTITIES
+)
 DEFAULT_ENTITIES = MAIN_ENTITIES | ADDED_BY_DEFAULT
 
 
@@ -273,7 +276,8 @@ async def test_new_features_off_gives_exactly_the_previous_entities(hass):
     entry = await _setup_full(
         hass, **_features(health=False, backups=False, maintenance=False)
     )
-    assert _entities(hass, entry) == MAIN_ENTITIES
+    # The alerts event entity belongs to the (default-on) alerts feature, not the three above.
+    assert _entities(hass, entry) == MAIN_ENTITIES | ALERT_EVENT_ENTITIES
 
 
 async def test_feature_off_removes_controls(hass):
@@ -402,7 +406,14 @@ def _estimate_all(entry):
 
 @pytest.mark.parametrize(
     "off",
-    [(), ("health",), ("backups",), ("maintenance",), ("health", "backups", "maintenance")],
+    [
+        (),
+        ("health",),
+        ("backups",),
+        ("maintenance",),
+        ("alerts",),
+        ("health", "backups", "maintenance", "alerts"),
+    ],
     ids=lambda off: "+".join(off) or "all_on",
 )
 @pytest.mark.parametrize("selection", [{}, {CONF_STACKS: ["media"]}], ids=["all", "one_stack"])
@@ -440,7 +451,9 @@ async def test_host_feature_off_removes_host_sensors(hass):
 
 async def test_alerts_feature_off_removes_firing_alerts_sensor(hass):
     entry = await _setup_full(hass, **_features(alerts=False))
-    assert _entities(hass, entry) == DEFAULT_ENTITIES - {"sensor|inst-1_1_firing_alerts"}
+    assert _entities(hass, entry) == DEFAULT_ENTITIES - (
+        {"sensor|inst-1_1_firing_alerts"} | ALERT_EVENT_ENTITIES
+    )
 
 
 CONTAINER_CONTROLS = {
@@ -469,7 +482,7 @@ async def _reload_features(hass, entry, client, **states):
         ("container_control", CONTAINER_CONTROLS),
         ("updates", {e for e in MAIN_ENTITIES if e.startswith("update|")}),
         ("host", HOST_SENSORS),
-        ("alerts", {"sensor|inst-1_1_firing_alerts"}),
+        ("alerts", {"sensor|inst-1_1_firing_alerts"} | ALERT_EVENT_ENTITIES),
         ("health", HEALTH_ENTITIES),
         ("backups", BACKUP_ENTITIES),
         ("maintenance", MAINTENANCE_ENTITIES),

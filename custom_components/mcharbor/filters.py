@@ -185,6 +185,7 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(
         _ENV, "alerts", 1, source="sensor.py: FiringAlertsSensor", keys=("firing_alerts",)
     ),
+    _Rule(_ENV, "alerts", 1, source="event.py: AlertsEvent", keys=("alerts",)),
     _Rule(
         _ENV,
         "container_control",

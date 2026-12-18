@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
@@ -69,6 +70,7 @@ class AlertsCoordinator(DataUpdateCoordinator[dict[str, AlertEvent]]):
         # Set by the first successful fetch; failures never count (no false "resolved").
         self._seeded = False
         self._permission_logged = False
+        self._transition_listeners: list[Callable[[AlertEvent, str], None]] = []
 
     async def _async_update_data(self) -> dict[str, AlertEvent]:
         try:
@@ -98,16 +100,41 @@ class AlertsCoordinator(DataUpdateCoordinator[dict[str, AlertEvent]]):
 
     # ---- events and notifications -----------------------------------------
 
+    def async_add_transition_listener(
+        self, listener: Callable[[AlertEvent, str], None]
+    ) -> Callable[[], None]:
+        """Call `listener(alert, state)` when an alert starts firing or resolves.
+
+        `state` is STATE_FIRING or STATE_RESOLVED. The first fetch is never announced.
+        Returns the function that removes the listener.
+        """
+        self._transition_listeners.append(listener)
+
+        def remove() -> None:
+            if listener in self._transition_listeners:
+                self._transition_listeners.remove(listener)
+
+        return remove
+
     def _announce(self, old: dict[str, AlertEvent], new: dict[str, AlertEvent]) -> None:
         for alert_id, alert in new.items():
             if alert_id not in old:
                 self._fire(alert, STATE_FIRING)
+                self._transition(alert, STATE_FIRING)
                 if self._notifications_on():
                     self._notify(alert)
         for alert_id, alert in old.items():
             if alert_id not in new:
                 self._fire(alert, STATE_RESOLVED)
+                self._transition(alert, STATE_RESOLVED)
                 persistent_notification.async_dismiss(self.hass, notification_id(alert_id))
+
+    def _transition(self, alert: AlertEvent, state: str) -> None:
+        for listener in list(self._transition_listeners):
+            try:
+                listener(alert, state)
+            except Exception:  # noqa: BLE001 - one listener must not stop the others
+                _LOGGER.exception("An alert listener failed")
 
     def _notifications_on(self) -> bool:
         assert self.config_entry is not None

@@ -7,6 +7,9 @@
     "calendar": {
       "maintenance_calendar": { "default": "mdi:calendar-wrench" }
     },
+    "event": {
+      "alerts": { "default": "mdi:bell-alert-outline" }
+    },
     "button": {
       "restart": { "default": "mdi:restart" },
       "start_all_containers": { "default": "mdi:play-box-multiple-outline" },
