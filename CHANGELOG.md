@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- The narrow `approvals.run` permission (McHarbor 2026.12.03 or later) lets a key run approved actions without `account.self.manage`, which still works on older McHarbor. The key-scope list grows from 14 to 15 permissions.
 - Options in three steps: what to follow (environments, stacks, containers, labels, with a count of devices and entities), which features to use (with the status of each), and behaviour.
 - Container Health and Uptime sensors (`containers.view`).
 - Backup sensors: Last backup per container and Failed backups per environment (`backups.view`).

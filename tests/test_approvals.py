@@ -195,6 +195,15 @@ async def test_approved_without_self_manage_tells_user(hass, freezer):
     client.get_approval.assert_not_awaited()
 
 
+async def test_approved_with_approvals_run_executes(hass, freezer):
+    narrow = replace(NO_SELF, permissions=NO_SELF.permissions | {"approvals.run"})
+    entry, client = await _setup(hass, perms=narrow)
+    await _hold_action(hass, client)
+    client.get_approval.return_value = _approval("approved")
+    await _tick(hass, freezer)
+    client.execute_approval.assert_awaited_once_with("appr-1")
+
+
 @pytest.mark.parametrize("state", ["denied", "expired", "cancelled"])
 async def test_denied_updates_notification_and_fires_event(hass, freezer, state):
     entry, client = await _setup(hass)

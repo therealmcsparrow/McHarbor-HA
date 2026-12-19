@@ -26,4 +26,4 @@ This policy covers the code in this repository. Problems in McHarbor itself or i
 
 ## For users
 
-Keep the API key narrow and leave `account.self.manage` off unless you need to run approved actions from Home Assistant. See the README.
+Keep the API key narrow and leave `approvals.run` and `account.self.manage` off unless you need to run approved actions from Home Assistant. Prefer `approvals.run` (McHarbor 2026.12.03 or later). Use `account.self.manage` only on an older McHarbor, because it also opens password, MFA, profile and sudo. See the README.

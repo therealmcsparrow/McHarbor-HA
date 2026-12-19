@@ -79,7 +79,8 @@ Optional:
 | `alerts.view` | Alert events, notifications and the Firing alerts sensor |
 | `containers.manage` | Container switch, restart button and update install, and the environment's Start all containers, Stop all containers and Restart all containers buttons |
 | `stacks.manage` | Stack switch, restart button and update install |
-| `account.self.manage` | Lets Home Assistant run an approved action. See the warning below. |
+| `approvals.run` | Lets Home Assistant run an approved action, and nothing else. Needs McHarbor 2026.12.03 or later. Recommended. |
+| `account.self.manage` | Lets Home Assistant run an approved action on an older McHarbor. See the warning below. |
 | `backups.view` | Backup sensors. Read only. |
 | `approvals.view` | The approvals event entity and phone notifications for approvals. Read only. |
 | `approvals.decide` | Deny, and with a service-account key also Approve. See [Service account setup](#service-account-setup). |
@@ -100,7 +101,7 @@ Which permission each entity needs:
 | Firing alerts, `mcharbor_alert` events | `alerts.view` |
 | Container Running switch, Restart button, Update install; environment Start, Stop and Restart all containers buttons | `containers.manage` |
 | Stack Running switch, Restart button, Update install | `stacks.manage` |
-| Running an approved action from Home Assistant | `account.self.manage` |
+| Running an approved action from Home Assistant | `approvals.run` (McHarbor 2026.12.03 or later) or `account.self.manage` |
 | Container Health and Uptime sensors | `containers.view` (a required permission) |
 | Last backup, Failed backups | `backups.view` |
 | Maintenance binary sensor and calendar | `environments.view` (a required permission) |
@@ -113,11 +114,13 @@ After you change the key's permissions in McHarbor, reload the integration entry
 >
 > **Recommendation:** if you only want to monitor, create a read-only key with just the required view permissions (`environments.view`, `containers.view`, `stacks.view`, `events.view`). Add `host.view` if you want the host sensors and `alerts.view` if you want alerts. Both are read-only. Do not add any `manage` permission to it.
 
-> **Warning about `account.self.manage`.** This permission lets Home Assistant run an action after someone approves it in McHarbor. It also grants account self-management. If the key leaks, an attacker could abuse that permission to take over the account. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor.
+> **Recommendation for running approved actions:** give the key `approvals.run` (McHarbor 2026.12.03 or later). It lets the key run or cancel its own approval requests and nothing more. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor.
+>
+> **Warning about `account.self.manage`.** Use this permission only for a McHarbor older than 2026.12.03, which has no `approvals.run`. It lets Home Assistant run an action after someone approves it in McHarbor. It also grants account self-management, which includes password, MFA, profile and sudo. If the key leaks, an attacker could abuse that permission to take over the account. Leave it off unless you need to run approved actions from Home Assistant. Without it, Home Assistant still tells you an action was approved, and you run it in McHarbor. A key that holds `approvals.run` does not need it.
 
 ### Key scope: commercial and homelab installs
 
-The integration checks how broad the key is. A key is too broad if it is a wildcard key or holds any permission outside this list of 14: `environments.view`, `containers.view`, `containers.manage`, `stacks.view`, `stacks.manage`, `events.view`, `alerts.view`, `alerts.acknowledge`, `account.self.manage`, `host.view`, `updates.view`, `backups.view`, `approvals.view`, `approvals.decide`. Permissions such as `backups.manage`, `environments.maintenance`, `alerts.manage` and `scans.*` stay outside it.
+The integration checks how broad the key is. A key is too broad if it is a wildcard key or holds any permission outside this list of 15: `environments.view`, `containers.view`, `containers.manage`, `stacks.view`, `stacks.manage`, `events.view`, `alerts.view`, `alerts.acknowledge`, `account.self.manage`, `host.view`, `updates.view`, `backups.view`, `approvals.view`, `approvals.decide`, `approvals.run`. Permissions such as `backups.manage`, `environments.maintenance`, `alerts.manage` and `scans.*` stay outside it.
 
 The reverse also applies. If the key holds a permission from this list that no feature you switched on uses, Home Assistant shows a repair issue that names it and the feature that would use it. The integration keeps running.
 
@@ -222,7 +225,7 @@ Each feature needs permissions on the API key. In the options (step 2) you can s
 | Update entities | `containers.manage` or `stacks.manage` to install | Update entities, and the install | On |
 | Stack switches and buttons | `stacks.manage` | Running switch, Restart button, `stack_action` | On |
 | Container switches and buttons | `containers.manage` | Running switch, Restart button, `container_action` | On |
-| Follow-through on held actions | `account.self.manage` | Home Assistant runs an action after McHarbor approves it | On |
+| Follow-through on held actions | `approvals.run` (McHarbor 2026.12.03 or later) or `account.self.manage` | Home Assistant runs an action after McHarbor approves it | On |
 | Container health | `containers.view` | Health and Uptime sensors | On |
 | Backups | `backups.view` | Last backup and Failed backups sensors | On |
 | Maintenance | `environments.view` | Maintenance binary sensor and calendar | On |
@@ -451,7 +454,7 @@ McHarbor can hold an action until someone approves it. When that happens:
 2. Every 30 seconds it checks the approval, until it ends or expires.
 3. If the approval ends as `denied`, `expired` or `cancelled`, you get a notification and an event, and the attribute clears.
 4. If it is approved:
-   - **With `account.self.manage`:** Home Assistant runs the approved action once. When McHarbor reports it as `executed`, the event fires and the notification is dismissed. If running it fails, you get a `failed` event and a notification.
+   - **With `approvals.run` (McHarbor 2026.12.03 or later) or `account.self.manage`:** Home Assistant runs the approved action once. When McHarbor reports it as `executed`, the event fires and the notification is dismissed. If running it fails, you get a `failed` event and a notification.
    - **Without it:** the notification says "Approved: run it in McHarbor". Home Assistant does not run the action.
 5. If Home Assistant loses track of an approval, it sends a `failed` event and tells you to check McHarbor.
 
@@ -459,7 +462,7 @@ Rules that never change:
 
 - Actions are never retried. A held, denied or failed action stays visible. It does not run again on its own.
 - After a Home Assistant restart, the integration picks up the approvals that Home Assistant itself requested (it stores their ids) and re-creates their notifications. Approvals that were requested elsewhere, even with the same key's user, are ignored. Home Assistant only runs an approved action that is one of its own start, stop, restart or update calls. An approval that is already approved is never run automatically after a restart. The notification tells you to run it in McHarbor.
-- An `approved` state does not fire its own event. You see `executed` or `failed` next, or only the notification when the key lacks `account.self.manage`.
+- An `approved` state does not fire its own event. You see `executed` or `failed` next, or only the notification when the key lacks both `approvals.run` and `account.self.manage`.
 
 Any other failure raises an error in Home Assistant. A refused permission names the permission the key lacks.
 
@@ -666,7 +669,7 @@ automation:
 - Image update checks run at most every 6 hours by default, and only for entities you enabled.
 - A container you take out of a stack in McHarbor stays under that stack in Home Assistant until the stack is deleted. McHarbor reports this the same way as a container that lost its stack link during an update.
 - On commercial, enterprise, trial and NFR installs, and when McHarbor reports a tier it cannot read, a key that is too broad is refused. See [Key scope](#key-scope-commercial-and-homelab-installs).
-- Without `account.self.manage`, Home Assistant cannot run an approved action. You run it in McHarbor.
+- Without `approvals.run` (McHarbor 2026.12.03 or later) or `account.self.manage`, Home Assistant cannot run an approved action. You run it in McHarbor.
 - Tests run against Home Assistant 2026.10.x. Later releases up to 2026.12 are listed as supported, but have not been tested in CI. The minimum is 2026.10.0.
 
 ## Remove the integration
@@ -687,7 +690,7 @@ Finally, open McHarbor and revoke the **Home Assistant** API key. Deleting the i
 
 - `containers.manage` and `stacks.manage` also allow exec, creating containers and compose edits in McHarbor. A leaked key with them can mean root on the Docker host. Use a read-only key if you only need monitoring.
 - Use a narrow key named "Home Assistant" and give it only what you need. See [Create the API key](#create-the-api-key).
-- Leave `account.self.manage` off unless you need to run approved actions from Home Assistant.
+- Leave `approvals.run` and `account.self.manage` off unless you need to run approved actions from Home Assistant. Prefer `approvals.run` (McHarbor 2026.12.03 or later). Use `account.self.manage` only on an older McHarbor, because it also opens password, MFA, profile and sudo.
 - Approve works only with a service-account key. Give that account a role with only the permissions you need. See [Service account setup](#service-account-setup).
 - Phone buttons are single-use, tied to the phone and its user, and shown only on administrators' phones. See [Phone notifications](#phone-notifications).
 - Do not write automations that approve. A non-admin who starts one through a service call or an event (also from the phone app) is refused, and so is one started by an Assist sentence, but automations that nobody started still run, and so does anything started by an administrator. A non-admin who floods the integration with automation runs can make untraced approvals fail for up to an hour. See [Who can run what](#who-can-run-what).

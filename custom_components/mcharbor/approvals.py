@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from .api.client import McHarborClient, normalize_url
 from .api.models import Approval, ApprovalHold
 from .const import APPROVAL_POLL_INTERVAL, CONF_URL, DOMAIN, EVENT_APPROVAL
+from .features import holds_follow_through
 
 if TYPE_CHECKING:
     from asyncio import Task
@@ -32,7 +33,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-PERM_SELF_MANAGE = "account.self.manage"
 APPROVALS_ROUTE = "/oncall/approvals"
 NOTIFICATION_TITLE = "McHarbor approval"
 MAX_TEXT = 100
@@ -321,7 +321,7 @@ class ApprovalTracker:
                 await self._finish(item, STATE_FAILED, message=MSG_LOST)
 
     async def _on_approved(self, item: _Tracked, approval: Approval) -> None:
-        if not self._data.permissions.has(PERM_SELF_MANAGE) or not is_executable_route(
+        if not holds_follow_through(self._data.permissions) or not is_executable_route(
             approval.method, approval.path
         ):
             await self._finish(item, "approved", message=MSG_APPROVED_MANUAL, fire=False)

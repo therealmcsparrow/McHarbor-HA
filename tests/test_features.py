@@ -33,6 +33,7 @@ EXPECTED_ALLOWED = {
     "approvals.view",
     "approvals.decide",
     "alerts.acknowledge",
+    "approvals.run",
 }
 
 ON_BY_DEFAULT = {
@@ -65,9 +66,29 @@ def _on(*keys: str) -> dict:
     return {"features": dict.fromkeys(keys, True)}
 
 
-def test_allowed_is_exactly_14():
+def test_allowed_is_exactly_15():
     assert allowed_permissions() == frozenset(EXPECTED_ALLOWED)
-    assert len(allowed_permissions()) == 14
+    assert len(allowed_permissions()) == 15
+
+
+@pytest.mark.parametrize("perm", ["approvals.run", "account.self.manage"])
+def test_follow_through_accepts_either_permission(perm):
+    result = feature_state("follow_through", _perms(CORE | {perm}), {})
+    assert result.state is FeatureState.ON
+    assert result.missing == frozenset()
+    assert features.holds_follow_through(_perms(CORE | {perm}))
+
+
+def test_follow_through_missing_without_either():
+    result = feature_state("follow_through", _perms(CORE), {})
+    assert result.state is FeatureState.MISSING
+    assert result.missing == frozenset({"approvals.run", "account.self.manage"})
+    assert not features.holds_follow_through(_perms(CORE))
+
+
+def test_follow_through_with_both_uses_neither_unused():
+    perms = _perms(CORE | {"approvals.run", "account.self.manage"})
+    assert unused_permissions(perms, {}) == {}
 
 
 @pytest.mark.parametrize(
