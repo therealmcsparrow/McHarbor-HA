@@ -39,6 +39,7 @@ def fire_action_event(
     user_id: str | None,
     user_name: str | None,
     device: str | None = None,
+    origin_user_id: str | None = None,
 ) -> None:
     """Fire the audit event for one call (`result`: done, held, denied or failed)."""
     hass.bus.async_fire(
@@ -51,6 +52,7 @@ def fire_action_event(
             "object": clean_text(object),
             "result": result,
             "user_id": user_id,
+            "origin_user_id": origin_user_id,
             "user_name": clean_text(user_name),
             "device": clean_text(device),
         },

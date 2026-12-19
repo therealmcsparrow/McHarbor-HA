@@ -1,47 +1,69 @@
-"""Who started an automation or script: a small, bounded memory of service-call contexts.
+"""Who started an automation or script: a small, bounded memory of event contexts.
 
 An automation or script runs without a user, so the admin-only actions cannot tell an
 administrator's automation from one a non-admin has just triggered. Home Assistant's
 `Context` carries `parent_id` but has no lookup by id, so this module remembers, for the
-calls that can start something, which user made them and which context they came from.
-`origin_user_id` then walks `parent_id` back to the user.
+events that can start something, which user they came from.
 
-What is remembered: the contexts of `call_service`, `automation_triggered` and
-`script_started` events, but only those with a user, or whose parent is already remembered.
-A time or state trigger never enters the map, so the map stays small.
+What is remembered: the context of every event (so a phone's webhook event, which any user
+may fire, and which an event trigger then takes as the parent of the automation, is
+included), but only if it has a user, or its parent is already remembered. A time or state
+trigger never enters the map, so the map stays small. Each record holds the origin user,
+resolved when the record is added from its parent, so a lookup is one or two dictionary
+reads and does not walk a chain. Nothing is walked, and so a chain whose early records are
+gone is still known from its later ones.
 
-The map is kept per Home Assistant, not per config entry: the services and the context
-chains are global to Home Assistant, and one listener set serves every entry. Entries share
-it by count; the last one to unload removes the listeners and the map.
+An automation started by a sentence (a conversation trigger) runs with no context, so the
+speaker is not known. It is recorded with the origin `SENTENCE_ORIGIN`, which is not a user
+and is never an administrator.
+
+Bounds: `MAX_AGE` since a record was last seen, and `MAX_CONTEXTS` records. When the size
+bound is hit, records nothing descends from (plain calls) go first, then the oldest chain
+records. If a chain record is dropped by size before its age limit, the origin of the chains
+that were lost is remembered until that record would have expired (`lost_origins`); the gate
+refuses a call it cannot trace while a lost origin is a non-administrator.
+
+The map is kept per Home Assistant, from `async_setup` until Home Assistant stops, not per
+config entry: the services and the context chains are global to Home Assistant.
 """
 
 from __future__ import annotations
 
+import logging
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
 
-from homeassistant.const import EVENT_CALL_SERVICE
-from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, callback
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, MATCH_ALL
+from homeassistant.core import Context, Event, HomeAssistant, callback
+from homeassistant.helpers.trace import variables_cv
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
 
+_LOGGER = logging.getLogger(__name__)
+
 EVENT_AUTOMATION_TRIGGERED = "automation_triggered"
-EVENT_SCRIPT_STARTED = "script_started"
-_EVENTS = (EVENT_CALL_SERVICE, EVENT_AUTOMATION_TRIGGERED, EVENT_SCRIPT_STARTED)
+
+# Not a Home Assistant user id (those are 32 hex digits): the origin of a run that a
+# sentence started.
+SENTENCE_ORIGIN = "assist"
 
 # A script may wait (`delay`, `wait_template`) before it approves, so entries live long.
 # After MAX_AGE the chain is no longer known, and the call is allowed as an unknown origin.
-MAX_CONTEXTS = 1024
+MAX_CONTEXTS = 4096
 MAX_AGE = 3600.0
-# Chains are short (user, script, automation, ...); a longer walk is treated as unknown.
-MAX_HOPS = 16
+
+# origin user id, last seen
+_Record = tuple[str, float]
 
 
 class OriginTracker:
-    """Context id -> (user id, parent id, last seen); bounded by size and age."""
+    """Context id -> (origin user id, last seen); bounded by size and age.
+
+    Two maps, each ordered by last touch (oldest first): `_plain` for records nothing
+    descends from and that have no parent, `_chain` for the others.
+    """
 
     def __init__(
         self,
@@ -53,94 +75,180 @@ class OriginTracker:
         self._clock = clock
         self._max_size = max_size
         self._max_age = max_age
-        # Ordered by last touch, oldest first.
-        self._seen: OrderedDict[str, tuple[str | None, str | None, float]] = OrderedDict()
+        self._plain: OrderedDict[str, _Record] = OrderedDict()
+        self._chain: OrderedDict[str, _Record] = OrderedDict()
+        # origin -> when the last chain of it that was dropped by size would have expired
+        self._lost: dict[str, float] = {}
+        self._warned = False
 
     def __len__(self) -> int:
-        return len(self._seen)
+        return len(self._plain) + len(self._chain)
 
     def _expire(self, now: float) -> None:
-        while self._seen:
-            first = next(iter(self._seen.values()))
-            if now - first[2] <= self._max_age:
-                break
-            self._seen.popitem(last=False)
+        for records in (self._plain, self._chain):
+            while records:
+                first = next(iter(records.values()))
+                if now - first[1] <= self._max_age:
+                    break
+                records.popitem(last=False)
+        if self._lost:
+            self._lost = {origin: end for origin, end in self._lost.items() if end > now}
+            if not self._lost:
+                self._warned = False
 
-    def note(self, context: Context) -> None:
-        """Remember a context that has a user, or descends from one we remember."""
+    def _get(self, context_id: str | None) -> _Record | None:
+        if context_id is None:
+            return None
+        return self._chain.get(context_id) or self._plain.get(context_id)
+
+    def _drop_chain(self, now: float) -> None:
+        _, (origin, seen) = self._chain.popitem(last=False)
+        end = seen + self._max_age
+        if end > now:
+            self._lost[origin] = max(self._lost.get(origin, 0.0), end)
+
+    def note(self, context: Context, *, sentence: bool = False) -> None:
+        """Remember a context that has a user, or descends from one we remember.
+
+        `sentence` marks the context of an automation that a sentence started. This runs
+        for every event in Home Assistant, so the common case (no user, nothing known)
+        returns after a few dictionary reads.
+        """
+        context_id = context.id
+        parent_id = context.parent_id
+        plain = self._plain
+        chain = self._chain
+        if (
+            context.user_id is None
+            and not sentence
+            and context_id not in plain
+            and context_id not in chain
+            and (parent_id is None or (parent_id not in plain and parent_id not in chain))
+        ):
+            return
         now = self._clock()
         self._expire(now)
-        if context.user_id is None and context.parent_id not in self._seen:
+        known = self._get(context_id)
+        parent = self._get(parent_id)
+        origin = (
+            (known[0] if known else None)
+            or context.user_id
+            or (parent[0] if parent else None)
+            or (SENTENCE_ORIGIN if sentence else None)
+        )
+        if origin is None:
             return
-        self._seen[context.id] = (context.user_id, context.parent_id, now)
-        self._seen.move_to_end(context.id)
-        while len(self._seen) > self._max_size:
-            self._seen.popitem(last=False)
+        if parent is not None and parent_id in plain:
+            # Something now descends from it: it is part of a chain, and is not dropped
+            # before the plain calls. Moving it gives it a fresh last-seen time.
+            del plain[parent_id]
+            chain[parent_id] = (parent[0], now)
+        is_chain = parent_id is not None or context_id in chain
+        plain.pop(context_id, None)
+        chain.pop(context_id, None)
+        (chain if is_chain else plain)[context_id] = (origin, now)
+        while len(plain) + len(chain) > self._max_size:
+            if plain and (len(plain) > 1 or context_id not in plain):
+                plain.popitem(last=False)
+            elif chain:
+                self._drop_chain(now)
+            else:
+                break
 
     def origin_user_id(self, context: Context) -> str | None:
         """The user a call with no user descends from, or None if it cannot be traced.
 
-        None means unknown, which is not proof that no user started it: the trigger may be
-        a clock or a sensor, or the chain may be older than the map remembers.
+        Looks at the context itself, then its parent. None means unknown, which is not
+        proof that no user started it: the trigger may be a clock or a sensor, or the chain
+        may be older than the map remembers or have been dropped (see `lost_origins`).
         """
         if context.user_id is not None:
             return context.user_id
         self._expire(self._clock())
-        parent = context.parent_id
-        for _ in range(MAX_HOPS):
-            record = self._seen.get(parent) if parent is not None else None
-            if record is None:
-                return None
-            if record[0] is not None:
-                return record[0]
-            parent = record[1]
-        return None
+        record = self._get(context.id) or self._get(context.parent_id)
+        return record[0] if record is not None else None
+
+    def lost_origins(self) -> set[str]:
+        """Origins of chains dropped by size that would not have expired yet."""
+        self._expire(self._clock())
+        return set(self._lost)
+
+    def take_warning(self) -> bool:
+        """True once per period in which `lost_origins` is not empty."""
+        if self._warned:
+            return False
+        self._warned = True
+        return True
 
 
-@dataclass
 class _Running:
-    tracker: OriginTracker
-    unsubs: list[CALLBACK_TYPE] = field(default_factory=list)
-    users: int = 0
+    def __init__(self) -> None:
+        self.tracker = OriginTracker()
 
 
 _RUNNING: HassKey[_Running] = HassKey(f"{DOMAIN}_origin")
 
 
+def _started_by_sentence() -> bool:
+    """True inside the run of an automation that a conversation (sentence) trigger started.
+
+    That trigger passes no context and puts `trigger.platform == "conversation"` into the
+    run's variables, which Home Assistant keeps in a context variable while it runs.
+    """
+    variables = variables_cv.get()
+    trigger = variables.get("trigger") if variables else None
+    return isinstance(trigger, Mapping) and trigger.get("platform") == "conversation"
+
+
 @callback
-def async_track_origins(hass: HomeAssistant) -> CALLBACK_TYPE:
-    """Start remembering contexts (once per Home Assistant); returns the release function."""
-    running = hass.data.get(_RUNNING)
-    if running is None:
-        tracker = OriginTracker()
-
-        @callback
-        def on_event(event: Event) -> None:
-            tracker.note(event.context)
-
-        running = _Running(tracker, [hass.bus.async_listen(name, on_event) for name in _EVENTS])
-        hass.data[_RUNNING] = running
-    running.users += 1
-    released = False
+def async_track_origins(hass: HomeAssistant) -> None:
+    """Start remembering contexts, once per Home Assistant, until it stops."""
+    if _RUNNING in hass.data:
+        return
+    running = _Running()
+    hass.data[_RUNNING] = running
 
     @callback
-    def release() -> None:
-        nonlocal released
-        if released:
-            return
-        released = True
-        running.users -= 1
-        if running.users <= 0:
-            for unsub in running.unsubs:
-                unsub()
-            running.unsubs.clear()
-            if hass.data.get(_RUNNING) is running:
-                del hass.data[_RUNNING]
+    def on_event(event: Event) -> None:
+        context = event.context
+        sentence = (
+            event.event_type == EVENT_AUTOMATION_TRIGGERED
+            and context.user_id is None
+            and context.parent_id is None
+            and _started_by_sentence()
+        )
+        running.tracker.note(context, sentence=sentence)
 
-    return release
+    unsub = hass.bus.async_listen(MATCH_ALL, on_event)
+
+    @callback
+    def stop(_event: Event) -> None:
+        unsub()
+        if hass.data.get(_RUNNING) is running:
+            del hass.data[_RUNNING]
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
 
 
 def origin_user_id(hass: HomeAssistant, context: Context) -> str | None:
     """The user behind a call with no user; None if unknown or nothing is tracking."""
     running = hass.data.get(_RUNNING)
     return running.tracker.origin_user_id(context) if running is not None else None
+
+
+def lost_origins(hass: HomeAssistant) -> set[str]:
+    """Origins of chains that were dropped by size and would not have expired yet."""
+    running = hass.data.get(_RUNNING)
+    return running.tracker.lost_origins() if running is not None else set()
+
+
+def warn_lost_origin(hass: HomeAssistant, origin: str) -> None:
+    """Log, once per period, that an untraced call was refused because a chain was lost."""
+    running = hass.data.get(_RUNNING)
+    if running is not None and running.tracker.take_warning():
+        _LOGGER.warning(
+            "Refusing an admin-only action from an untraced automation: the memory of who "
+            "started automations was full and dropped a chain of a non-administrator (%s). "
+            "Untraced calls are refused until that chain would have expired, at most an hour",
+            "a sentence" if origin == SENTENCE_ORIGIN else "a user",
+        )

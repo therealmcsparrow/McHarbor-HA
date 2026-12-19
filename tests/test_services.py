@@ -855,6 +855,7 @@ async def test_one_audit_event_per_call(hass, hass_admin_user, effect, expected)
         "user_id": hass_admin_user.id,
         "user_name": hass_admin_user.name,
         "device": None,
+        "origin_user_id": None,
     }
 
 

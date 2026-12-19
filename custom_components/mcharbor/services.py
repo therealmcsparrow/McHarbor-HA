@@ -51,7 +51,7 @@ from .const import (
     IDENTITY_PHONE_MAP,
 )
 from .features import can_act, feature_state, scoped_permissions, supports_on_behalf
-from .origin import origin_user_id
+from .origin import SENTENCE_ORIGIN, lost_origins, origin_user_id, warn_lost_origin
 from .phones import async_phones
 
 if TYPE_CHECKING:
@@ -149,6 +149,8 @@ class _Audit:
 
     entry_id: str | None = None
     object: str | None = None
+    # The user an automation or script call traces back to, when one was found.
+    origin_user_id: str | None = None
 
 
 def _own_coordinator(hass: HomeAssistant, entity_id: str) -> Any:
@@ -215,7 +217,7 @@ def _resolve(hass: HomeAssistant, entity_id: str) -> _Target:
 
 
 async def _check_caller(
-    hass: HomeAssistant, verb: str, context: Context, target: _Target
+    hass: HomeAssistant, verb: str, context: Context, target: _Target, audit: _Audit
 ) -> str | None:
     """The calling user's name; raises Unauthorized if `verb` needs an admin they are not.
 
@@ -224,23 +226,46 @@ async def _check_caller(
 
     - a call with a user: that user;
     - a call without a user (an automation or script) that traces back, through the
-      `parent_id` of its context, to a user: that user, so a non-admin cannot run an
-      administrator's automation by triggering it;
-    - a call without a user whose chain cannot be traced: allowed, as for any HA action.
-      This is the line because unknown is not proof of a non-admin: a time or state trigger
-      has no user at all, and refusing those would end every automation that approves.
+      context records of `origin.py`, to a user: that user, so a non-admin cannot run an
+      administrator's automation by triggering it (also with an event, as the phone app's
+      webhook can fire any event with the phone user's context);
+    - a call from an automation that a sentence (a conversation trigger) started: refused,
+      because the speaker is not known to be an administrator;
+    - a call without a user whose chain cannot be traced: allowed, as for any HA action,
+      unless a chain of a non-administrator was dropped from the memory by size and would
+      not have expired yet; then it is refused, as it may be that chain. This is the line
+      because unknown is not proof of a non-admin: a time or state trigger has no user at
+      all, and refusing those would end every automation that approves.
+
+    `audit.origin_user_id` is set when the call was traced to a user.
     """
     user = await hass.auth.async_get_user(context.user_id) if context.user_id else None
     if verb in _ADMIN_VERBS:
-        asker_id = context.user_id or origin_user_id(hass, context)
+        asker_id = context.user_id
+        if asker_id is None:
+            asker_id = origin_user_id(hass, context)
+            if asker_id is not None and asker_id != SENTENCE_ORIGIN:
+                audit.origin_user_id = asker_id
         if asker_id is not None:
             asker = user
-            if asker_id != context.user_id:
+            if asker_id == SENTENCE_ORIGIN:
+                asker = None
+            elif asker_id != context.user_id:
                 asker = await hass.auth.async_get_user(asker_id)
             if asker is None or not asker.is_admin or not asker.is_active:
                 raise Unauthorized(
-                    context=context, user_id=asker_id, config_entry_id=target.entry_id
+                    context=context,
+                    user_id=None if asker_id == SENTENCE_ORIGIN else asker_id,
+                    config_entry_id=target.entry_id,
                 )
+        else:
+            for lost_id in sorted(lost_origins(hass)):
+                lost = await hass.auth.async_get_user(lost_id)
+                if lost is None or not lost.is_admin or not lost.is_active:
+                    warn_lost_origin(hass, lost_id)
+                    raise Unauthorized(
+                        context=context, user_id=lost_id, config_entry_id=target.entry_id
+                    )
     return user.name if user is not None else None
 
 
@@ -517,7 +542,7 @@ async def _dispatch(
         raise _refuse("target_wrong_kind")
     if verb == VERB_INSTALL and not entity_id.startswith("update."):
         raise _refuse("target_wrong_kind")
-    names["user"] = await _check_caller(hass, verb, context, target)
+    names["user"] = await _check_caller(hass, verb, context, target, audit)
     _check_feature(verb, target)
     if verb == VERB_INSTALL:
         return await _install(hass, target, entity_id, audit)
@@ -580,6 +605,7 @@ async def async_run_verb(
             user_id=context.user_id,
             user_name=names["user"],
             device=device,
+            origin_user_id=audit.origin_user_id,
         )
 
 
