@@ -231,10 +231,16 @@ def test_unused_empty_for_todays_install():
     assert unused_permissions(perms, {}) == {}
 
 
-def test_unused_approvals_decide_when_approve_off():
+def test_unused_approvals_decide_is_used_by_deny_when_approve_off():
     perms = _perms(CORE | {"approvals.view", "approvals.decide"}, kind="service")
-    assert unused_permissions(perms, {}) == {"approvals.decide": "approve"}
+    assert unused_permissions(perms, {}) == {}
     assert unused_permissions(perms, _on("approve")) == {}
+
+
+def test_unused_approvals_decide_when_nothing_can_decide():
+    perms = _perms(CORE | {"approvals.view", "approvals.decide"}, kind="service")
+    off = {"features": {"approvals": False, "approve": False}}
+    assert "approvals.decide" in unused_permissions(perms, off)
 
 
 def test_unused_decide_alone_is_used_by_approvals_read():

@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -134,6 +135,11 @@ def _track_environment(
     )
 
 
+@callback
+def _is_sensor_event(event_data: Any) -> bool:
+    return str(event_data.get("entity_id", "")).startswith("sensor.")
+
+
 def _track_backups(
     entry: McHarborConfigEntry,
     env_id: str,
@@ -168,12 +174,56 @@ def _track_backups(
         if new:
             async_add_entities(new)
 
+    # This listener is what keeps the backups coordinator polling while no container has a
+    # run yet, so it is held only while some backup entity of this environment is enabled.
+    # An entity that is disabled does not listen; with all of them disabled nothing would.
+    registry = er.async_get(backups.hass)
+    prefix = f"{data.instance_id}_{env_id}_"
+    undo_backups: Callable[[], None] | None = None
+
+    def _backup_entity_enabled() -> bool:
+        """False only when this environment's backup entities exist and are all disabled."""
+        found = [
+            e
+            for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if e.domain == "sensor"
+            and e.unique_id.startswith(prefix)
+            and (
+                e.unique_id == f"{prefix}failed_backups"
+                or (
+                    e.unique_id.startswith(f"{prefix}container_")
+                    and e.unique_id.endswith("_last_backup")
+                )
+            )
+        ]
+        return not found or any(e.disabled_by is None for e in found)
+
+    @callback
+    def _sync(_event: Any = None) -> None:
+        nonlocal undo_backups
+        wanted = _backup_entity_enabled()
+        if wanted and undo_backups is None:
+            undo_backups = backups.async_add_listener(_add_new)
+        elif not wanted and undo_backups is not None:
+            undo_backups()
+            undo_backups = None
+
     _add_new()
-    unsubscribe = [coordinator.async_add_listener(_add_new), backups.async_add_listener(_add_new)]
+    _sync()
+    unsubscribe = [
+        coordinator.async_add_listener(_add_new),
+        backups.hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+            _sync,
+            event_filter=_is_sensor_event,
+        ),
+    ]
 
     def _stop() -> None:
         for undo in unsubscribe:
             undo()
+        if undo_backups is not None:
+            undo_backups()
 
     return _stop
 
@@ -716,14 +766,24 @@ class LastBackupSensor(_HealthCoordinatorEntity):
             return []
         return runs_of(self._backups.data, container)
 
-    @property
-    def native_value(self) -> datetime | None:
+    def _last(self) -> tuple[datetime, bool] | None:
+        """(time, estimated) of the newest successful backup.
+
+        The time is the run's completion time. A run McHarbor sends without one falls back
+        to its start time, which is an estimate and is flagged as such.
+        """
         done = [
-            run.completed_at or run.started_at
+            (run.completed_at or run.started_at, run.completed_at is None)
             for run in self._runs()
             if run.operation == OPERATION_BACKUP and run.status == STATUS_SUCCESS
         ]
-        return max((t for t in done if t is not None), default=None)
+        known = [(t, estimated) for t, estimated in done if t is not None]
+        return max(known, key=lambda item: item[0], default=None)
+
+    @property
+    def native_value(self) -> datetime | None:
+        last = self._last()
+        return None if last is None else last[0]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
@@ -731,9 +791,12 @@ class LastBackupSensor(_HealthCoordinatorEntity):
         if not runs:
             return None
         latest = max(runs, key=lambda r: r.started_at or _EPOCH)
+        last = self._last()
         return {
             "status": latest.status,
             "plan": latest.plan_name,
             "size": latest.archive_size,
             "error": latest.error,
+            # True when the time is a start time because McHarbor sent no completion time.
+            "estimated": last is not None and last[1],
         }

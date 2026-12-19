@@ -269,4 +269,10 @@ def unused_permissions(perms: Permissions, options: Mapping) -> dict[str, str]:
     for feature in FEATURES:
         if evaluate(feature, perms, options).on:
             used |= _used_by(feature, perms)
+    # Deny needs only `approvals.decide`, so it counts as used while Approvals is on, even
+    # with Approve off (Approve then adds the service-account requirement, not the permission).
+    if _held(perms, "approvals.decide") and any(
+        evaluate(_BY_KEY[key], perms, options).on for key in ("approvals", "approve")
+    ):
+        used.add("approvals.decide")
     return {perm: _wanted_by(perm) for perm in sorted(held - used)}

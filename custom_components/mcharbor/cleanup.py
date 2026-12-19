@@ -33,6 +33,9 @@ _LOGGER = logging.getLogger(__name__)
 
 _STORE_VERSION = 1
 
+# Features whose entities need the alerts coordinator.
+_ALERT_FEATURES = frozenset({"alerts", "alert_ack"})
+
 
 def container_name(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str] | None:
     """(environment id, container name) of a container device of this entry, else None."""
@@ -155,6 +158,11 @@ def remove_disabled_feature_entities(
         env_id: entity_features(scoped_permissions(data.permissions, env_id), entry.options)
         for env_id in data.environments
     }
+    # The alert entities hang off the one alerts coordinator, which exists only when the key
+    # holds `alerts.view` globally. With the permission scoped to environments it is None,
+    # and the entities of an earlier setup would only sit there unavailable.
+    if data.alerts is None:
+        enabled = {env_id: features - _ALERT_FEATURES for env_id, features in enabled.items()}
     anywhere = frozenset().union(*enabled.values())
     # The instance device's entities (approvals) are judged by the key as a whole.
     instance = entity_features(data.permissions, entry.options)

@@ -21,6 +21,19 @@ def test_strings_and_english_translation_are_identical():
 
 
 @pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
+def test_assist_option_says_hiding_also_hides_in_the_ui(name):
+    options = _load(name)["options"]["step"]
+    texts = [
+        step["data_description"]["assist"]
+        for step in options.values()
+        if "assist" in step.get("data_description", {})
+    ]
+    assert len(texts) == 1
+    assert "Home Assistant UI" in texts[0]
+    assert "auto-generated dashboards" in texts[0]
+
+
+@pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
 def test_decide_denied_says_what_to_check_when_no_permission_is_named(name):
     text = _load(name)["exceptions"]["decide_denied"]["message"]
     assert "{" not in text  # no permission name is known here

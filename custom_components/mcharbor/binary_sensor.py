@@ -63,7 +63,9 @@ class MaintenanceSensor(CoordinatorEntity[MaintenanceCoordinator], BinarySensorE
     @property
     def available(self) -> bool:
         return (
-            super().available and self.coordinator.data is not None and not self.coordinator.stopped
+            super().available
+            and self.coordinator.data is not None
+            and not self.coordinator.stopped_for(self._env_id)
         )
 
     @property

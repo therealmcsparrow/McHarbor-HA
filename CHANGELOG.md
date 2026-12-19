@@ -35,6 +35,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - A phone button tap with an unknown or forged token no longer fires a `mcharbor_action` "denied" event with no entry; it is only logged at debug level. A known button that is refused (wrong phone, expired, not an administrator) still fires it.
 - The message for an approval McHarbor refuses without naming a permission now says what to check: the McHarbor API key, or the McHarbor user mapped to your Home Assistant user, needs the approver permission for that request.
 - The Container stopped blueprint skips stack entities that the entity picker also lists.
+- The unused-permission repair no longer lists `approvals.decide` while Approvals is on with Approve off, because Deny still uses it.
+- A 403 or 404 on the maintenance windows of one environment now stops maintenance polling for that environment only. Its Maintenance sensor and calendar become unavailable and the other environments keep working.
+- Backups are no longer polled while every Last backup and Failed backups entity of an environment is disabled. Polling resumes when one is enabled again.
+- The Last backup sensor has an `estimated` attribute. It is true only when McHarbor sent no completion time and the start time is shown instead.
+- Alert entities left in an environment where `alerts.view` is held only for that environment are now removed at the next reload.
+- The Voice assistants and AI option text now says that Hide controls and Hide everything also hide the entities from the Home Assistant UI and auto-generated dashboards.
 
 ### Security
 
