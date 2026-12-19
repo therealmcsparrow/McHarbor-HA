@@ -10,9 +10,11 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mcharbor.api.client import McHarborClient
 from custom_components.mcharbor.api.models import (
+    BackupRun,
     Container,
     ContainerStats,
     Environment,
+    HealthRecord,
     HostDisk,
     HostInfo,
     Permissions,
@@ -100,12 +102,48 @@ def make_client(envs=None, containers=None, stacks=None) -> AsyncMock:
     )
     client.get_stacks.return_value = stacks if stacks is not None else [stack()]
     client.get_my_approvals.return_value = []
+    client.get_approvals.return_value = []
+    client.get_health_summary.return_value = []
+    client.get_backup_runs.return_value = []
+    client.get_maintenance.return_value = []
+    client.get_maintenance_windows.return_value = []
     client.get_host_info.return_value = HOST_INFO
     client.get_host_disk.return_value = HOST_DISK
     client.get_container_stats.return_value = {
         "id-plex": ContainerStats(id="id-plex", cpu_percent=12.5, mem_percent=33.0),
     }
     return client
+
+
+def health_record(cid, name, uptime=99.5, observed_days=5, **extra) -> HealthRecord:
+    return HealthRecord.from_api(
+        {
+            "containerId": cid,
+            "containerName": name,
+            "uptimePercent": uptime,
+            "downtimeMinutes": 42.5,
+            "outages": 2,
+            "lastFailureAt": "2026-12-17T03:04:05Z",
+            **extra,
+        },
+        observed_days=observed_days,
+    )
+
+
+def backup_run(cid, run_id="r1", status="success", started="2026-12-17T02:00:00Z", **extra):
+    return BackupRun.from_api(
+        {
+            "id": run_id,
+            "operation": "backup",
+            "environmentId": "1",
+            "containerId": cid,
+            "status": status,
+            "archiveSize": 1024,
+            "startedAt": started,
+            "completedAt": started,
+            **extra,
+        }
+    )
 
 
 def result(envs=None, perms=NARROW, verdict=Verdict.OK, tier="homelab") -> ValidationResult:

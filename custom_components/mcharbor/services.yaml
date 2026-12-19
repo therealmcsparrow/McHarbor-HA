@@ -1,0 +1,73 @@
+container_action:
+  target:
+    entity:
+      integration: mcharbor
+      domain: [sensor, switch, button, update, binary_sensor]
+  fields:
+    action:
+      required: true
+      example: restart
+      selector:
+        select:
+          translation_key: container_action
+          options: [start, stop, restart]
+
+stack_action:
+  target:
+    entity:
+      integration: mcharbor
+      domain: [sensor, switch, button, update, binary_sensor]
+  fields:
+    action:
+      required: true
+      example: restart
+      selector:
+        select:
+          translation_key: stack_action
+          options: [up, stop, restart]
+
+acknowledge_alert:
+  target:
+    entity:
+      integration: mcharbor
+      domain: event
+  fields:
+    alert:
+      required: true
+      example: "9d1c0b0e"
+      selector:
+        text:
+
+approve:
+  target:
+    entity:
+      integration: mcharbor
+      domain: event
+  fields:
+    approval:
+      required: true
+      example: "9d1c0b0e"
+      selector:
+        text:
+    note:
+      required: false
+      example: "Checked the change window"
+      selector:
+        text:
+
+deny:
+  target:
+    entity:
+      integration: mcharbor
+      domain: event
+  fields:
+    approval:
+      required: true
+      example: "9d1c0b0e"
+      selector:
+        text:
+    note:
+      required: false
+      example: "Not during the backup"
+      selector:
+        text:

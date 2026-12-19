@@ -25,6 +25,40 @@ CONF_ALERT_NOTIFICATIONS = "alert_notifications"
 # Hours a container or stack must be gone before its device is removed; 0 is never.
 CONF_REMOVE_GONE_HOURS = "remove_gone_hours"
 
+# What to follow (see filters.py). Each is a list of strings; labels are "key=value".
+# An absent or empty list means no restriction.
+CONF_STACKS = "stacks"
+CONF_CONTAINERS = "containers"
+CONF_LABELS = "labels"
+
+# Per-feature switches, {feature key: bool}; an absent key means the feature's default.
+CONF_FEATURES = "features"
+
+# How entities are exposed to voice assistants (hidden-by-integration default at creation).
+CONF_ASSIST = "assist"
+ASSIST_FOLLOW = "follow"
+ASSIST_HIDE_CONTROLS = "hide_controls"
+ASSIST_HIDE_ALL = "hide_all"
+ASSIST_MODES = (ASSIST_FOLLOW, ASSIST_HIDE_CONTROLS, ASSIST_HIDE_ALL)
+
+# Notify services ("notify.mobile_app_*") for alerts and updates, and the subset that may
+# approve.
+CONF_NOTIFY_TARGETS = "notify_targets"
+CONF_APPROVER_TARGETS = "approver_targets"
+
+# Phone unlock on the Approve and Install buttons of a notification (both on by default).
+CONF_UNLOCK_APPROVE = "unlock_approve"
+CONF_UNLOCK_INSTALL = "unlock_install"
+
+# Who McHarbor records as the approver, see spec section 10 (D2).
+CONF_APPROVAL_IDENTITY = "approval_identity"
+IDENTITY_BASIC = "basic"
+IDENTITY_PHONE_MAP = "phone_map"
+IDENTITY_ON_BEHALF = "on_behalf"
+IDENTITY_MODES = (IDENTITY_BASIC, IDENTITY_PHONE_MAP, IDENTITY_ON_BEHALF)
+# Notify target -> McHarbor user name.
+CONF_PHONE_MAP = "phone_map"
+
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
 MIN_UPDATE_INTERVAL_HOURS = 1
 DEFAULT_ALERT_NOTIFICATIONS = True
@@ -38,6 +72,14 @@ UPDATE_RETRY_INTERVAL = timedelta(minutes=10)
 ALERT_POLL_INTERVAL = timedelta(seconds=60)
 HOST_POLL_INTERVAL = timedelta(seconds=60)
 APPROVAL_POLL_INTERVAL = timedelta(seconds=30)
+HEALTH_POLL_INTERVAL = timedelta(minutes=15)
+# Each backup read returns up to 1000 rows and runs recovery on the server.
+BACKUP_POLL_INTERVAL = timedelta(minutes=10)
+MAINTENANCE_POLL_INTERVAL = timedelta(seconds=60)
+MAINTENANCE_WINDOWS_INTERVAL = timedelta(minutes=15)
+# Days of history in the health summary, and the most rows asked for.
+HEALTH_DAYS = 7
+HEALTH_LIMIT = 500
 
 STACKS_REFETCH_DEBOUNCE = 2.0
 # Entities registering for update checks arrive in a burst; one check serves them all.
@@ -53,6 +95,18 @@ SSE_CONNECT_TIMEOUT = 30.0
 
 EVENT_ALERT = "mcharbor_alert"
 EVENT_APPROVAL = "mcharbor_approval"
+# One audit event per action call (services and, later, phone buttons).
+EVENT_ACTION = "mcharbor_action"
+ACTION_SOURCE_SERVICE = "action"
+ACTION_SOURCE_NOTIFICATION = "notification"
+# Most phone-button tokens one config entry keeps open; the oldest go first.
+MAX_OPEN_TOKENS = 200
+ACTION_RESULT_DONE = "done"
+ACTION_RESULT_HELD = "held"
+ACTION_RESULT_DENIED = "denied"
+ACTION_RESULT_FAILED = "failed"
+# A phone button whose request, alert or update was gone by the time it was tapped.
+ACTION_RESULT_EXPIRED = "expired"
 
 # Optional permission that adds the host sensors of an environment.
 PERM_HOST_VIEW = "host.view"
@@ -65,19 +119,7 @@ REQUIRED_PERMISSIONS = (
     "events.view",
 )
 
-# Allowlist of permissions the key may hold (key-scope policy).
-ALLOWED_PERMISSIONS = (
-    "environments.view",
-    "containers.view",
-    "containers.manage",
-    "stacks.view",
-    "stacks.manage",
-    "events.view",
-    "alerts.view",
-    "account.self.manage",
-    "host.view",
-    "updates.view",
-)
+# The allowlist of permissions the key may hold lives in features.py (policy.ALLOWED_PERMISSIONS).
 
 # License tiers: warn on these, refuse on those.
 WARN_TIERS = ("homelab", "non_commercial", "unlicensed")

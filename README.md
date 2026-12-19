@@ -21,14 +21,22 @@ It talks to McHarbor only through its public HTTP API, with an API key you creat
 - Starts, stops, restarts and updates stacks and containers.
 - Turns McHarbor alerts into Home Assistant events and notifications.
 - Follows actions that McHarbor holds for approval, and tells you what happened.
+- Shows container health and uptime, backup status and maintenance state, with a maintenance calendar.
+- Offers event entities for alerts and approvals, and five actions you can call from automations.
+- Acknowledges alerts, and approves or denies approvals, from Home Assistant.
+- Sends actionable notifications to your phone, and can hide its entities from voice assistants.
+- Lets you choose which stacks and containers to follow, and which features to use.
+- Comes with six blueprints. See [Blueprints](#blueprints).
+
+See [Features and permissions](#features-and-permissions) for what each one needs.
 
 ## What it does not do
 
 - It does not manage VMs, system containers, Kubernetes or Swarm.
 - It does not touch workflows, container logs, the browser terminal, or images, volumes and networks.
 - It cannot remove anything. There is no stack `down`, and no container remove, kill or prune. This holds even if the key could do these in McHarbor.
-- It cannot acknowledge alerts.
-- It ships no Lovelace dashboard, custom card, sidebar panel or blueprints.
+- It does not start or stop backups, and it does not change maintenance. Backup and maintenance data is read only.
+- It ships no Lovelace dashboard, custom card or sidebar panel.
 - It does not change McHarbor in any way.
 
 ## Supported versions
@@ -36,6 +44,7 @@ It talks to McHarbor only through its public HTTP API, with an API key you creat
 | | Supported |
 |---|---|
 | McHarbor | 2026.11.0 or newer. The current and previous release are supported. Older versions are refused at setup with a message. |
+| McHarbor, for acknowledging alerts, approving and the `on_behalf` identity | The first McHarbor release after 2026.12.02 (expected 2026.12.03), which adds the `alerts.acknowledge` permission, API keys for service accounts, and approving on behalf of a named user. On an older McHarbor these features show as unavailable in the options. Everything else works. |
 | Home Assistant | 2026.10 to 2026.12 |
 
 ## Install
@@ -71,12 +80,15 @@ Optional:
 | `containers.manage` | Container switch, restart button and update install, and the environment's Start all containers, Stop all containers and Restart all containers buttons |
 | `stacks.manage` | Stack switch, restart button and update install |
 | `account.self.manage` | Lets Home Assistant run an approved action. See the warning below. |
+| `backups.view` | Backup sensors. Read only. |
+| `approvals.view` | The approvals event entity and phone notifications for approvals. Read only. |
+| `approvals.decide` | Deny, and with a service-account key also Approve. See [Service account setup](#service-account-setup). |
+| `alerts.acknowledge` | Acknowledge alerts. Needs a McHarbor that has this permission. See [Supported versions](#supported-versions). |
+| `updates.view` | Notifications about updates on your phone. Update entities do not need it. |
 
 Permissions can be scoped to environments in McHarbor. The integration checks each environment on its own: an environment where the key lacks `host.view` gets no host sensors, and one where it lacks a `manage` permission gets no control entities for it.
 
 Control entities are only created when the key holds the matching `manage` permission. Without them you get a read-only integration. Update entities still show whether an update is available with only the view permissions; installing one needs `containers.manage` or `stacks.manage`.
-
-Not needed: `updates.view`. The integration accepts a key that has it, but never uses it.
 
 Which permission each entity needs:
 
@@ -89,6 +101,11 @@ Which permission each entity needs:
 | Container Running switch, Restart button, Update install; environment Start, Stop and Restart all containers buttons | `containers.manage` |
 | Stack Running switch, Restart button, Update install | `stacks.manage` |
 | Running an approved action from Home Assistant | `account.self.manage` |
+| Container Health and Uptime sensors | `containers.view` (a required permission) |
+| Last backup, Failed backups | `backups.view` |
+| Maintenance binary sensor and calendar | `environments.view` (a required permission) |
+| Alerts event entity | `alerts.view` |
+| Approvals event entity | `approvals.view` or `approvals.decide` |
 
 After you change the key's permissions in McHarbor, reload the integration entry so Home Assistant reads them again.
 
@@ -100,7 +117,9 @@ After you change the key's permissions in McHarbor, reload the integration entry
 
 ### Key scope: commercial and homelab installs
 
-The integration checks how broad the key is. A key is too broad if it is a wildcard key or holds any permission outside this list: `environments.view`, `containers.view`, `containers.manage`, `stacks.view`, `stacks.manage`, `events.view`, `alerts.view`, `account.self.manage`, `host.view`, `updates.view`.
+The integration checks how broad the key is. A key is too broad if it is a wildcard key or holds any permission outside this list of 14: `environments.view`, `containers.view`, `containers.manage`, `stacks.view`, `stacks.manage`, `events.view`, `alerts.view`, `alerts.acknowledge`, `account.self.manage`, `host.view`, `updates.view`, `backups.view`, `approvals.view`, `approvals.decide`. Permissions such as `backups.manage`, `environments.maintenance`, `alerts.manage` and `scans.*` stay outside it.
+
+The reverse also applies. If the key holds a permission from this list that no feature you switched on uses, Home Assistant shows a repair issue that names it and the feature that would use it. The integration keeps running.
 
 What happens depends on the licence tier McHarbor reports:
 
@@ -124,20 +143,31 @@ To change the URL or the SSL setting later, use **Reconfigure** on the entry. If
 
 ### Options
 
-Open the entry and choose **Configure**.
+Open the entry and choose **Configure**. The options have three steps, and nothing is saved until the last one. Close the dialog to discard your changes.
+
+1. **What to follow.** Environments, stacks, containers and labels. Leave stacks, containers and labels empty to follow everything. The step shows how many devices and entities your choice gives. Devices of stacks and containers you no longer follow are removed.
+2. **Features.** A status line for each feature (on, off, or unavailable and why) and a switch for each one that is available. See [Features and permissions](#features-and-permissions).
+3. **Behaviour.** The options in the table below.
 
 | Option | Default | Notes |
 |---|---|---|
 | Environments | what you chose at setup | At least one |
+| Stacks, Containers, Labels | empty (follow everything) | Names of stacks and containers to follow. A container is followed when its stack or its name is listed, or when a label matches. A stack is followed when it is listed or one of its containers is followed. Write labels as `key=value`. Environment and instance entities are always created. |
 | Update check interval (hours) | 6 | Minimum 1. Controls how often image update checks run. |
 | Alert notifications | on | Turns the Home Assistant notification for new alerts on or off. Events are always sent. |
 | Remove devices of deleted containers and stacks after (hours) | 0 | 0 is never. Otherwise a container or stack device is removed once McHarbor has not had it for this many hours (up to 8760). The count survives restarts and starts over if it comes back. An environment that cannot be read never counts as gone. |
+| Voice assistants and AI | Follow Home Assistant | See [Assist](#assist-voice-and-ai). |
+| Notify targets | none | Phones (`notify.mobile_app_*`) that get notifications about alerts and updates. See [Phone notifications](#phone-notifications). |
+| Approver targets | none | Phones that get approval notifications and may approve or deny. Each must also be a notify target. |
+| Phone unlock for Approve, Phone unlock for Install | on, on | Ask for the phone to be unlocked before the button works. See [Phone unlock](#phone-unlock). |
+| Who McHarbor records as approver | Basic | `basic`, `phone_map` or `on_behalf`. See [Who McHarbor records as approver](#who-mcharbor-records-as-approver). |
+| Phone to McHarbor user | empty | One `notify.mobile_app_name=McHarbor user` per entry. Needed for every approver target in the Phone map and On behalf modes. |
 
 ## Devices and entities
 
 Devices are nested: instance, then environment, then stack, then container. A container that belongs to no stack sits under its environment.
 
-To avoid flooding Home Assistant, container entities are disabled by default. Enable the ones you want in the entity settings.
+To avoid flooding Home Assistant, most container entities are disabled by default. The table shows which ones. Enable the ones you want in the entity settings.
 
 | Device | Entity | Type | Default | Needs |
 |---|---|---|---|---|
@@ -160,6 +190,14 @@ To avoid flooding Home Assistant, container entities are disabled by default. En
 | Container | Restart | Button | Disabled | `containers.manage` |
 | Container | CPU, Memory | Sensors (percent) | Disabled | view |
 | Container | Update | Update | Disabled | `containers.manage` to install |
+| Container | Health | Sensor: `healthy`, `unhealthy`, `starting`, `none` | Enabled | view |
+| Container | Uptime | Sensor (percent over the last 7 days). Attributes: `outages`, `downtime_minutes`, `last_failure_at`, `observed_days`. | Enabled | view |
+| Container | Last backup | Sensor (time of the last successful backup). Attributes: `status` of the last run, `plan`, `size`, `error`. Only for containers with at least one backup run. | Enabled | `backups.view` |
+| Environment | Failed backups | Sensor (failed runs in the last 24 hours) | Enabled | `backups.view` |
+| Environment | Maintenance | Binary sensor, on while the environment is in maintenance. Attributes: `reason`, `until`, `source`. | Enabled | view |
+| Environment | Maintenance | Calendar. See [Maintenance calendar](#maintenance-calendar). | Enabled | view |
+| Environment | Alerts | Event entity. Types `firing` and `resolved`. | Enabled | `alerts.view` |
+| Instance | Approvals | Event entity. Types `requested`, `approved`, `denied`, `expired`, `cancelled` and `executed`. | Enabled | `approvals.view` or `approvals.decide` |
 
 Notes:
 
@@ -172,6 +210,160 @@ Notes:
 - An offline environment makes only its own entities unavailable. Its **Connected** sensor turns off.
 - Host sensors are polled every 60 seconds. Host disk is unavailable when McHarbor cannot read the disk of that host.
 - **Start all containers** starts the containers that are `created` or `exited`. **Stop all containers** stops those that are `running`, `paused` or `restarting`. **Restart all containers** restarts the `running` ones. All three skip protected containers, and stop and restart also skip the Home Assistant container itself (an image named `home-assistant` or `homeassistant`), so Home Assistant does not stop itself. If some containers fail, the rest still run and the error names the ones that failed.
+
+## Features and permissions
+
+Each feature needs permissions on the API key. In the options (step 2) you can switch a feature off. A feature the key or McHarbor cannot support shows as unavailable, with the reason, and has no switch. A feature that is on but lacks a write permission still shows data and creates no controls.
+
+| Feature | Permissions | What you get | Default |
+|---|---|---|---|
+| Containers, stacks and events | the four required permissions | Environments, stacks, containers, their state and live updates | On, no switch |
+| Host sensors | `host.view` | Host CPU, memory, load, disk and the other host sensors | On |
+| Update entities | `containers.manage` or `stacks.manage` to install | Update entities, and the install | On |
+| Stack switches and buttons | `stacks.manage` | Running switch, Restart button, `stack_action` | On |
+| Container switches and buttons | `containers.manage` | Running switch, Restart button, `container_action` | On |
+| Follow-through on held actions | `account.self.manage` | Home Assistant runs an action after McHarbor approves it | On |
+| Container health | `containers.view` | Health and Uptime sensors | On |
+| Backups | `backups.view` | Last backup and Failed backups sensors | On |
+| Maintenance | `environments.view` | Maintenance binary sensor and calendar | On |
+| Firing alerts sensor | `alerts.view` | Firing alerts sensor, the Alerts event entity and `mcharbor_alert` events | On |
+| Acknowledge alerts | `alerts.view` and `alerts.acknowledge` | The `acknowledge_alert` action, and an Acknowledge button on phone alerts | Off |
+| Approvals | `approvals.view` or `approvals.decide` | The Approvals event entity. With `approvals.decide`, the `deny` action and the Deny phone button. | On |
+| Approve and deny | `approvals.view` or `approvals.decide`, and `approvals.decide` to act; a service-account key | The `approve` action and the Approve phone button. See [Service account setup](#service-account-setup). | Off |
+| Notify about updates | `updates.view`, and notify targets | A phone notification with an Install button | Off |
+| Notify about alerts | `alerts.view`, and notify targets | A phone notification with an Acknowledge button when you can acknowledge | Off |
+| Notify about approvals | `approvals.view` or `approvals.decide`, and approver targets | A phone notification. The Approve button appears only when **Approve and deny** is on and the key is a service-account key. The Deny button appears only when the key has `approvals.decide`. | Off |
+
+An upgrade keeps what you had: everything that existed before stays on, and the new write and notify features start off.
+
+## Service account setup
+
+Home Assistant can approve only with an API key that belongs to a service account. McHarbor already has service accounts (a service principal). They cannot sign in and have no password. Without such a key, the Approve button and the `approve` action stay unavailable. Deny does not need it.
+
+1. In McHarbor, create a user of the kind service account.
+2. Give it a role with the permissions you want Home Assistant to have. The key can never hold more than the account's role.
+3. On that account, create an API key. Name it **Home Assistant**.
+4. In Home Assistant, give the integration this key: reauthenticate it, or add it as a new entry.
+5. In the options, switch **Approve and deny** on.
+
+The key needs `approvals.decide`, and still has to stay within the [14 allowed permissions](#key-scope-commercial-and-homelab-installs). McHarbor refuses a request that the service account filed itself. If the key is not a service-account key, or McHarbor is too old to say, Home Assistant shows Approve as needing a service-account key.
+
+## Who McHarbor records as approver
+
+Every approval from Home Assistant reaches McHarbor under the service account. The option **Who McHarbor records as approver** decides how much more McHarbor learns about the person.
+
+| Mode | What McHarbor sees | Limits |
+|---|---|---|
+| `basic` (default) | The service account approved. The note names the Home Assistant user, and the phone if the tap came from one. | A person who filed a request in McHarbor can approve it from their own phone through Home Assistant. A rule that needs two approvers gets one vote from Home Assistant, however many people tap. |
+| `phone_map` | The service account approved. The note names the McHarbor user you linked to the phone, and the Home Assistant user. | Approve is hidden on the requester's own phone, and refused if it comes from there. Approve is also refused for a request that a plugin filed, or that names no requester, because there is no user name to compare. Deny skips these two checks but still needs the phone to be linked. McHarbor still records the service account as the approver. |
+| `on_behalf` | McHarbor decides as the McHarbor user you linked to the phone. McHarbor checks that user for self-approval and for the permission, and counts them as a separate approver. | Needs a McHarbor that supports it. Home Assistant offers the mode only then. The named user must hold the permission to decide the request. Needs the phone map too. |
+
+To link phones, fill in **Phone to McHarbor user** in the options, one `notify.mobile_app_name=McHarbor user` per entry. The link is made through the phone's device, so renaming the phone in Home Assistant does not change who it is. Two phones with the same name are refused. In both modes, every approver target needs an entry.
+
+An automation or script has no Home Assistant user. Under `phone_map` and `on_behalf` Home Assistant refuses its approvals. Under `basic` the note says `automation`.
+
+## Who can run what
+
+A tap on a phone button acts as the Home Assistant user who registered that phone.
+
+Container and stack actions run for any user Home Assistant lets call them. Acknowledge, Approve and Deny need a Home Assistant administrator, and so does the Install button on a phone notification. The update entity's own install (`update.install`) follows Home Assistant's normal rules for that action, not this one. The exception is a call with no user, which is how an automation or script runs. So a non-admin who can trigger an administrator's automation can run what that automation does. Do not write automations that approve. If you do, whoever can start them can approve.
+
+Every action and every phone button fires a `mcharbor_action` event on the event bus. It tells you what ran and who ran it.
+
+| Key | Content |
+|---|---|
+| `action` | The action |
+| `source` | `action` or `notification` |
+| `entry_id` | The config entry |
+| `target` | The target entity |
+| `object` | The name of the container, stack, alert or approval |
+| `result` | `done`, `held`, `denied`, `failed` or `expired` |
+| `user_id`, `user_name` | The Home Assistant user, if there was one |
+| `device` | The notify target of the phone, for a phone button |
+
+The event never holds the API key or a button token.
+
+## Actions
+
+All five take entities as the target. You cannot pass a McHarbor id.
+
+| Action | Target | Fields | Who |
+|---|---|---|---|
+| `mcharbor.container_action` | An entity of a container | `action`: `start`, `stop` or `restart` | Any user allowed to call actions |
+| `mcharbor.stack_action` | An entity of a stack | `action`: `up`, `stop` or `restart` | Any user allowed to call actions |
+| `mcharbor.acknowledge_alert` | An Alerts event entity | `alert`: the id from the event data | Administrator |
+| `mcharbor.approve` | An Approvals event entity | `approval`: the id from the event data; `note`, optional | Administrator |
+| `mcharbor.deny` | An Approvals event entity | `approval`, `note` as above | Administrator |
+
+An alert that McHarbor did not tie to a subject and environment cannot be acknowledged, and gets no Acknowledge button. If McHarbor holds an action for approval, it follows the rules in [Approvals](#approvals).
+
+## Phone notifications
+
+Open the options, step 3. Choose **Notify targets** (the `notify.mobile_app_*` services of your phones) and **Approver targets** (the phones that may approve or deny; each must also be a notify target). Then switch on **Notify about updates**, **Notify about alerts** or **Notify about approvals** in step 2.
+
+- Alerts and updates go to the notify targets. Approvals go to the approver targets.
+- A button appears only on the phone of a Home Assistant administrator.
+- Each button works once. After a tap, the notification is replaced with the result.
+- A button stops working when the request, alert or update is gone, and after at most 24 hours. It also stops working after Home Assistant restarts, because the buttons are kept in memory only.
+- Home Assistant checks the live state when you tap. An approval that was already decided is not decided again.
+
+### Phone unlock
+
+Approve and Install ask for the phone to be unlocked before they work. You can switch each one off in the options with **Phone unlock for Approve** and **Phone unlock for Install**. Deny follows the Approve setting. Acknowledge always asks. Unlock is not available on Android below 12.
+
+### Privacy
+
+- The notification text goes through the Google or Apple push service.
+- On Android, the text is hidden on the lock screen.
+- The tokens behind the buttons show up in Home Assistant's own service-call events and in debug logs. A token gives no power on its own: it works once, only for the phone's user, and only until it expires. Still, treat your Home Assistant backups as sensitive.
+
+## Assist (voice and AI)
+
+The option **Voice assistants and AI** has three values.
+
+| Value | Effect |
+|---|---|
+| Follow Home Assistant (default) | Home Assistant decides. It exposes new switches to voice by default. |
+| Hide controls from voice and AI | Switches, buttons and updates are not exposed. |
+| Hide everything | No McHarbor entity is exposed. |
+
+Two things to know before you use the hiding values:
+
+- They also hide the entities from the Home Assistant UI and from auto-generated dashboards, not only from Assist.
+- They only affect entities created after you change the option. Entities that already exist keep their exposure and visibility. Change those by hand in their entity settings and in the voice assistant settings.
+
+Approve and Deny are actions, never entities, so Assist cannot reach them.
+
+## Maintenance calendar
+
+The calendar of an environment shows the maintenance in progress and the next run of each enabled maintenance window. McHarbor gives only the next run of a window, so later runs do not appear. A window shows once, not as a repeating series. A maintenance period with no end time shows as ending one hour from now, and that end keeps moving until McHarbor ends the period.
+
+## Polling
+
+New data is polled, not streamed. Each poll runs only when its feature is on.
+
+| Data | Every |
+|---|---|
+| Maintenance state | 60 seconds |
+| Maintenance windows | 15 minutes |
+| Container health and uptime | 15 minutes |
+| Backups | 10 minutes |
+| Approvals | 30 seconds |
+
+Alerts (60 seconds) and host sensors (60 seconds) are polled as before. If McHarbor refuses a poll because the key lost a permission, that feature stops until you reload the entry.
+
+## Blueprints
+
+Six blueprints are in `blueprints/automation/mcharbor/`. Use an import link to add one to Home Assistant, then create an automation from it.
+
+| Blueprint | What it does | Import |
+|---|---|---|
+| Container stopped | Notifies you when a container stays stopped. It can skip maintenance, and can start the container again. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/container_stopped.yaml) |
+| Scheduled update | Sends a heads-up when an update appears, then installs it at a time you choose if a helper toggle is on. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/scheduled_update.yaml) |
+| Alerts on phone | Sends firing alerts, filtered by severity, to an extra notify service, and updates the message when the alert resolves. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/alerts_on_phone.yaml) |
+| Approval heads-up | Sends a heads-up and an outcome message to people who are not approvers. The Approve and Deny buttons come from the integration itself. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/approval_heads_up.yaml) |
+| Presence stack | Starts a stack when someone arrives, and stops it after everyone has been away for a while. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/presence_stack.yaml) |
+| Notify before maintenance | Notifies you before a maintenance window, and optionally when it ends. Enter the offset in negative seconds. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/notify_before_maintenance.yaml) |
 
 ## Events
 
@@ -462,7 +654,11 @@ automation:
 
 ## Known limitations
 
-- The integration cannot remove anything or acknowledge alerts. See [What it does not do](#what-it-does-not-do).
+- The integration cannot remove anything. See [What it does not do](#what-it-does-not-do).
+- The maintenance calendar shows only the next run of each window. See [Maintenance calendar](#maintenance-calendar).
+- Phone buttons stop working after Home Assistant restarts and after at most 24 hours. See [Phone notifications](#phone-notifications).
+- Every approval from Home Assistant reaches McHarbor under one service account. See [Who McHarbor records as approver](#who-mcharbor-records-as-approver) for what each mode can and cannot tell McHarbor.
+- The Assist hiding options only affect entities created after you change them. See [Assist](#assist-voice-and-ai).
 - It never retries an action. See [Approvals](#approvals).
 - Alerts are polled every 60 seconds, so an alert can show up to a minute late.
 - While the event stream is down, state updates arrive every 30 seconds instead of within seconds.
@@ -491,6 +687,9 @@ Finally, open McHarbor and revoke the **Home Assistant** API key. Deleting the i
 - `containers.manage` and `stacks.manage` also allow exec, creating containers and compose edits in McHarbor. A leaked key with them can mean root on the Docker host. Use a read-only key if you only need monitoring.
 - Use a narrow key named "Home Assistant" and give it only what you need. See [Create the API key](#create-the-api-key).
 - Leave `account.self.manage` off unless you need to run approved actions from Home Assistant.
+- Approve works only with a service-account key. Give that account a role with only the permissions you need. See [Service account setup](#service-account-setup).
+- Phone buttons are single-use, tied to the phone and its user, and shown only on administrators' phones. See [Phone notifications](#phone-notifications).
+- Do not write automations that approve. Anyone who can start one can approve. See [Who can run what](#who-can-run-what).
 - The key is stored in the Home Assistant config entry. It is kept out of logs, diagnostics and error messages.
 - Requests carry the header `User-Agent: HomeAssistant-McHarbor/<version>`.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).

@@ -2,6 +2,38 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Options in three steps: what to follow (environments, stacks, containers, labels, with a count of devices and entities), which features to use (with the status of each), and behaviour.
+- Container Health and Uptime sensors (`containers.view`).
+- Backup sensors: Last backup per container and Failed backups per environment (`backups.view`).
+- A Maintenance binary sensor and a Maintenance calendar per environment. The calendar shows only the next run of each window.
+- Event entities: Alerts per environment (`firing`, `resolved`) and Approvals per instance (`requested`, `approved`, `denied`, `expired`, `cancelled`, `executed`). The `mcharbor_alert` and `mcharbor_approval` events stay as they were.
+- Five actions: `container_action`, `stack_action`, `acknowledge_alert`, `approve` and `deny`. They take entities as targets. The last three need a Home Assistant administrator, or a call without a user (an automation or script).
+- A `mcharbor_action` event for every action and phone button.
+- Acknowledge alerts, with the new `alerts.acknowledge` permission. It needs the first McHarbor release after 2026.12.02 (expected 2026.12.03).
+- Approve with a service-account API key. Deny needs only `approvals.decide`.
+- The option **Who McHarbor records as approver**: `basic` (default), `phone_map` and `on_behalf`. See the README for the limits of each.
+- Phone notifications for alerts (Acknowledge), updates (Install) and approvals (Approve, Deny), with an option to require the phone to be unlocked for Approve and Install. Not available on Android below 12.
+- The option **Voice assistants and AI**: Follow Home Assistant (default), Hide controls, Hide everything. It affects only entities created after the change, and also hides them from the Home Assistant UI and auto-generated dashboards.
+- Six blueprints: container stopped, scheduled update, alerts on phone, approval heads-up, presence stack and notify before maintenance. The README has an import link for each.
+- A repair issue when the API key holds a permission that no switched-on feature uses.
+- README sections for features and permissions, service account setup, identity, phone notifications, Assist and polling.
+
+### Changed
+
+- The permissions an API key may hold grow from 10 to 14: `backups.view`, `approvals.view`, `approvals.decide` and `alerts.acknowledge` are new. `backups.manage`, `environments.maintenance`, `alerts.manage` and `scans.*` still count as too broad.
+- New data is polled while its feature is on: maintenance state every 60 seconds, maintenance windows every 15 minutes, container health every 15 minutes, backups every 10 minutes, approvals every 30 seconds.
+- The README no longer says the integration cannot acknowledge alerts or ships no blueprints.
+
+### Security
+
+- Phone buttons work once, are tied to the phone's user and notification, and are shown only on administrators' phones. They expire after at most 24 hours and stop working after Home Assistant restarts.
+- The integration keeps tokens, button ids and the API key out of its own logs, events and diagnostics. Tokens can appear in Home Assistant's own service-call events and debug logs, so treat backups as sensitive.
+- On Android, notification text is hidden on the lock screen.
+
 ## [2026.12.8] - 2026-12-15
 
 ### Changed

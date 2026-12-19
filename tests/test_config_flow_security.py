@@ -96,7 +96,7 @@ async def test_options_fallback_never_leaks_key(hass, mock_client, caplog):
     mock_client.client.get_about.side_effect = McHarborConnectionError(f"cannot {KEY}")
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
+    assert result["step_id"] == "follow"
     assert KEY not in caplog.text
     assert KEY not in repr(result.get("errors"))
 

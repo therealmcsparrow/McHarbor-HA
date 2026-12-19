@@ -1,0 +1,108 @@
+blueprint:
+  name: McHarbor - send alerts to another phone
+  description: >-
+    Sends a message when a McHarbor alert fires, filtered by severity, and updates the same
+    message when the alert resolves. Use it for the people and devices that the McHarbor
+    options do not cover: another household member, a second notify service, or a rule per
+    severity.
+
+
+    This blueprint sends a plain message with no buttons. The Acknowledge button is made by
+    the integration itself, for the notify targets chosen in the McHarbor options (feature
+    "notify_alerts"); it is never made here. A message from this blueprint carries its own
+    tag, so it never replaces the integration's message.
+
+
+    Pick the Alerts event entity of each environment you want to hear about.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/alerts_on_phone.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    alerts:
+      name: Alerts event entities
+      description: The Alerts event entity of one or more environments.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: event
+          multiple: true
+    severities:
+      name: Severities
+      description: Only alerts of these severities are sent.
+      default: [critical, warning]
+      selector:
+        select:
+          multiple: true
+          custom_value: true
+          options: [critical, warning, info]
+    tell_resolved:
+      name: Tell me when it resolves
+      description: Replace the message with "Resolved" when the alert is over.
+      default: true
+      selector:
+        boolean:
+    notify_service:
+      name: Notify service
+      description: The notify action to send the message with, for example notify.mobile_app_pixel.
+      default: notify.notify
+      selector:
+        text:
+
+variables:
+  severities: !input severities
+  tell_resolved: !input tell_resolved
+
+triggers:
+  - trigger: state
+    entity_id: !input alerts
+
+conditions:
+  - condition: template
+    alias: A real event, not a restart of the entity
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.from_state.state != 'unavailable'
+         and trigger.to_state is not none
+         and trigger.to_state.state not in ['unavailable', 'unknown'] }}
+
+actions:
+  - variables:
+      kind: "{{ trigger.to_state.attributes.event_type }}"
+      alert: "{{ trigger.to_state.attributes.alert }}"
+      tag: "mcharbor_blueprint_alert_{{ trigger.to_state.attributes.alert }}"
+  - choose:
+      - alias: Firing
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ kind == 'firing'
+                 and trigger.to_state.attributes.severity in severities }}
+        sequence:
+          - action: !input notify_service
+            data:
+              title: >-
+                {{ trigger.to_state.attributes.alert_name }}
+                ({{ trigger.to_state.attributes.severity }})
+              message: >-
+                {{ trigger.to_state.attributes.subject }}:
+                {{ trigger.to_state.attributes.message }}
+              data:
+                tag: "{{ tag }}"
+      - alias: Resolved
+        conditions:
+          - condition: template
+            value_template: >-
+              {{ kind == 'resolved' and tell_resolved
+                 and trigger.to_state.attributes.severity in severities }}
+        sequence:
+          - action: !input notify_service
+            data:
+              title: "{{ trigger.to_state.attributes.alert_name }}"
+              message: >-
+                Resolved: {{ trigger.to_state.attributes.subject }}
+              data:
+                tag: "{{ tag }}"
+
+mode: queued
+max_exceeded: silent

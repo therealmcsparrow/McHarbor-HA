@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -14,7 +14,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfInformation
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -22,12 +22,30 @@ from homeassistant.util import dt as dt_util
 
 from . import McHarborConfigEntry
 from .alerts import AlertsCoordinator
-from .api.models import AlertEvent, Container, Stack
+from .api.models import AlertEvent, BackupRun, Container, HealthRecord, Stack
+from .backups import (
+    OPERATION_BACKUP,
+    STATUS_FAILED,
+    STATUS_SUCCESS,
+    BackupsCoordinator,
+    runs_of,
+)
 from .coordinator import EnvironmentCoordinator, EnvironmentData, HostCoordinator, HostData
-from .entity import McHarborEntity, environment_device, track_new_objects
+from .entity import (
+    McHarborEntity,
+    apply_assist,
+    container_device,
+    environment_device,
+    track_new_objects,
+)
+from .features import entity_features, scoped_permissions
+from .filters import Selection, follows_container
+from .insights import HealthCoordinator
 
 PARALLEL_UPDATES = 0
 
+_EPOCH = datetime.fromtimestamp(0, tz=UTC)
+HEALTH_STATES = ["healthy", "unhealthy", "starting", "none"]
 STACK_STATUSES = ["running", "partial", "stopped", "unknown"]
 CONTAINER_STATES = [
     "created",
@@ -53,10 +71,11 @@ async def async_setup_entry(
             EnvironmentCountSensor(coordinator, device, description)
             for description in COUNT_SENSORS
         )
-        if (host := data.hosts.get(env_id)) is not None:
+        enabled = entity_features(scoped_permissions(data.permissions, env_id), entry.options)
+        if "host" in enabled and (host := data.hosts.get(env_id)) is not None:
             async_add_entities(HostSensor(host, device, desc) for desc in HOST_SENSORS)
             async_add_entities([HostLastBootSensor(host, device)])
-        if data.alerts is not None:
+        if "alerts" in enabled and data.alerts is not None:
             async_add_entities(
                 [
                     FiringAlertsSensor(
@@ -66,8 +85,15 @@ async def async_setup_entry(
                     )
                 ]
             )
+        backups = data.backups.get(env_id)
+        if "backups" in enabled and backups is not None:
+            async_add_entities([FailedBackupsSensor(backups, device)])
+            entry.async_on_unload(
+                _track_backups(entry, env_id, coordinator, backups, async_add_entities)
+            )
+        health = data.health.get(env_id) if "health" in enabled else None
         entry.async_on_unload(
-            _track_environment(hass, entry, env_id, coordinator, async_add_entities)
+            _track_environment(hass, entry, env_id, coordinator, async_add_entities, health)
         )
 
 
@@ -77,17 +103,24 @@ def _track_environment(
     env_id: str,
     coordinator: EnvironmentCoordinator,
     async_add_entities: AddConfigEntryEntitiesCallback,
+    health: HealthCoordinator | None = None,
 ) -> Callable[[], None]:
     # A function of its own so the factories bind this environment's coordinator.
     def stack_entities(device: DeviceInfo, stack: Stack) -> list[McHarborEntity]:
         return [StackStatusSensor(coordinator, device, stack.name)]
 
     def container_entities(device: DeviceInfo, container: Container) -> list[McHarborEntity]:
-        return [
+        entities: list[McHarborEntity] = [
             ContainerStateSensor(coordinator, device, container.name),
             ContainerStatsSensor(coordinator, device, container.name, "cpu"),
             ContainerStatsSensor(coordinator, device, container.name, "memory"),
         ]
+        if health is not None:
+            entities += [
+                ContainerHealthSensor(coordinator, device, container.name),
+                ContainerUptimeSensor(coordinator, device, container.name, health),
+            ]
+        return entities
 
     return track_new_objects(
         hass,
@@ -99,6 +132,50 @@ def _track_environment(
         stack_entities=stack_entities,
         container_entities=container_entities,
     )
+
+
+def _track_backups(
+    entry: McHarborConfigEntry,
+    env_id: str,
+    coordinator: EnvironmentCoordinator,
+    backups: BackupsCoordinator,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> Callable[[], None]:
+    """Add a last-backup sensor for each followed container once it has a run.
+
+    Runs arrive after setup (and a first backup can come at any time), so this looks again
+    whenever the runs or the containers change. It listens to the backups coordinator, which
+    also keeps that coordinator polling while no container has a run yet.
+    """
+    data = entry.runtime_data
+    selection = Selection.from_options(entry.options)
+    seen: set[str] = set()
+
+    @callback
+    def _add_new() -> None:
+        snapshot = coordinator.data
+        if snapshot is None or not backups.data:
+            return
+        new: list[McHarborEntity] = []
+        for name, container in snapshot.containers.items():
+            if name in seen or not follows_container(selection, container):
+                continue
+            if not runs_of(backups.data, container):
+                continue
+            seen.add(name)
+            device = container_device(data, env_id, container)
+            new.append(LastBackupSensor(coordinator, device, name, backups))
+        if new:
+            async_add_entities(new)
+
+    _add_new()
+    unsubscribe = [coordinator.async_add_listener(_add_new), backups.async_add_listener(_add_new)]
+
+    def _stop() -> None:
+        for undo in unsubscribe:
+            undo()
+
+    return _stop
 
 
 STOPPED_STATES = frozenset({"created", "exited", "dead"})
@@ -264,6 +341,7 @@ class _HostEntity(CoordinatorEntity[HostCoordinator], SensorEntity):
 
     def __init__(self, coordinator: HostCoordinator, device: DeviceInfo, key: str) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_{key}"
@@ -341,6 +419,7 @@ class FiringAlertsSensor(CoordinatorEntity[AlertsCoordinator], SensorEntity):
 
     def __init__(self, coordinator: AlertsCoordinator, device: DeviceInfo, env_id: str) -> None:
         super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
         identifier = next(iter(device["identifiers"]))[1]
         self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_firing_alerts"
@@ -371,6 +450,42 @@ class FiringAlertsSensor(CoordinatorEntity[AlertsCoordinator], SensorEntity):
                 for a in self._mine()
             ]
         }
+
+
+_BACKUP_WINDOW = timedelta(hours=24)
+
+
+class FailedBackupsSensor(CoordinatorEntity[BackupsCoordinator], SensorEntity):
+    """Backup runs of one environment that failed in the last 24 hours."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "failed_backups"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: BackupsCoordinator, device: DeviceInfo) -> None:
+        super().__init__(coordinator)
+        apply_assist(self, coordinator.config_entry.options)
+        identifier = next(iter(device["identifiers"]))[1]
+        self._attr_device_info = device
+        self._attr_unique_id = f"{identifier}_failed_backups"
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available and self.coordinator.data is not None and not self.coordinator.stopped
+        )
+
+    @property
+    def native_value(self) -> int:
+        since = dt_util.utcnow() - _BACKUP_WINDOW
+        return sum(
+            1
+            for run in self.coordinator.data or []
+            if run.operation == OPERATION_BACKUP
+            and run.status in STATUS_FAILED
+            and (when := run.started_at or run.completed_at) is not None
+            and when >= since
+        )
 
 
 class StackStatusSensor(McHarborEntity, SensorEntity):
@@ -479,3 +594,146 @@ class ContainerStatsSensor(_ContainerEntity):
         if stats is None:
             return None
         return stats.cpu_percent if self._key == "cpu" else stats.mem_percent
+
+
+class ContainerHealthSensor(_ContainerEntity):
+    """The container's health check result, read from the live container list."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = HEALTH_STATES
+
+    def __init__(
+        self, coordinator: EnvironmentCoordinator, device: DeviceInfo, container_name: str
+    ) -> None:
+        super().__init__(coordinator, device, container_name, "health")
+
+    @property
+    def native_value(self) -> str | None:
+        data = self.coordinator.data
+        if data is None or self._container_name not in data.containers:
+            return None
+        return data.containers[self._container_name].health or "none"
+
+
+class _HealthCoordinatorEntity(_ContainerEntity):
+    """A container sensor that also reads a feature coordinator beside the live list."""
+
+    def __init__(
+        self,
+        coordinator: EnvironmentCoordinator,
+        device: DeviceInfo,
+        container_name: str,
+        key: str,
+        feature: HealthCoordinator | BackupsCoordinator,
+    ) -> None:
+        super().__init__(coordinator, device, container_name, key)
+        self._feature = feature
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # Listening also keeps the feature coordinator polling.
+        self.async_on_remove(self._feature.async_add_listener(self.async_write_ha_state))
+
+    def _container(self) -> Container | None:
+        data = self.coordinator.data
+        return None if data is None else data.containers.get(self._container_name)
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and not self._feature.stopped
+            and self._feature.data is not None
+            and self._feature.last_update_success
+        )
+
+
+class ContainerUptimeSensor(_HealthCoordinatorEntity):
+    """Uptime over the last 7 days in percent, as McHarbor reports it."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(
+        self,
+        coordinator: EnvironmentCoordinator,
+        device: DeviceInfo,
+        container_name: str,
+        health: HealthCoordinator,
+    ) -> None:
+        super().__init__(coordinator, device, container_name, "uptime", health)
+        self._health = health
+
+    def _record(self) -> HealthRecord | None:
+        container = self._container()
+        if container is None or self._health.data is None:
+            return None
+        return self._health.data.get(container.id)
+
+    @property
+    def available(self) -> bool:
+        record = self._record()
+        return super().available and record is not None and record.uptime_percent is not None
+
+    @property
+    def native_value(self) -> float | None:
+        record = self._record()
+        return None if record is None else record.uptime_percent
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        record = self._record()
+        if record is None:
+            return None
+        return {
+            "outages": record.outages,
+            "downtime_minutes": record.downtime_minutes,
+            "last_failure_at": (
+                record.last_failure_at.isoformat() if record.last_failure_at else None
+            ),
+            "observed_days": record.observed_days,
+        }
+
+
+class LastBackupSensor(_HealthCoordinatorEntity):
+    """When the container was last backed up successfully."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(
+        self,
+        coordinator: EnvironmentCoordinator,
+        device: DeviceInfo,
+        container_name: str,
+        backups: BackupsCoordinator,
+    ) -> None:
+        super().__init__(coordinator, device, container_name, "last_backup", backups)
+        self._backups = backups
+
+    def _runs(self) -> list[BackupRun]:
+        container = self._container()
+        if container is None or self._backups.data is None:
+            return []
+        return runs_of(self._backups.data, container)
+
+    @property
+    def native_value(self) -> datetime | None:
+        done = [
+            run.completed_at or run.started_at
+            for run in self._runs()
+            if run.operation == OPERATION_BACKUP and run.status == STATUS_SUCCESS
+        ]
+        return max((t for t in done if t is not None), default=None)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        runs = self._runs()
+        if not runs:
+            return None
+        latest = max(runs, key=lambda r: r.started_at or _EPOCH)
+        return {
+            "status": latest.status,
+            "plan": latest.plan_name,
+            "size": latest.archive_size,
+            "error": latest.error,
+        }

@@ -35,18 +35,29 @@ class McHarborAuthError(McHarborError):
 class McHarborPermissionError(McHarborError):
     """HTTP 403: the key lacks a permission."""
 
-    def __init__(self, message: str = "permission denied", permission: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "permission denied",
+        permission: str | None = None,
+        reason: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.permission = permission
+        # McHarbor's machine reason (`data.reason`, for example "separation_of_duties"); only
+        # a short lowercase word, so safe to log and to compare.
+        self.reason = reason
 
 
 class McHarborApiError(McHarborError):
     """Any other non-success answer."""
 
-    def __init__(self, message: str, status: int, code: str | None = None) -> None:
+    def __init__(
+        self, message: str, status: int, code: str | None = None, reason: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
+        self.reason = reason  # as on McHarborPermissionError
 
 
 class McHarborApprovalRequired(McHarborError):  # noqa: N818 - public name fixed by the contract

@@ -13,12 +13,16 @@ from custom_components.mcharbor.api.models import (
     AlertEvent,
     Approval,
     ApprovalHold,
+    BackupRun,
     Container,
     ContainerStats,
     Environment,
     Health,
+    HealthRecord,
     HostDisk,
     HostInfo,
+    MaintenanceState,
+    MaintenanceWindow,
     Permissions,
     ServiceUpdate,
     Stack,
@@ -395,4 +399,104 @@ def test_stack_update_keeps_service_results():
             update_available=True,
         ),
     )
+
+
+def test_permissions_without_kind_is_user():
+    p = Permissions.from_api({"permissions": ["containers.view"], "wildcard": False})
+    assert p.kind == "user"
+    assert p.features == frozenset()
+
+
+def test_permissions_kind_service():
+    p = Permissions.from_api(
+        {"permissions": [], "wildcard": False, "kind": "service", "features": ["approve_on_behalf"]}
+    )
+    assert p.kind == "service"
+    assert p.features == frozenset({"approve_on_behalf"})
+
+
+def test_permissions_junk_kind_and_features_degrade():
+    p = Permissions.from_api({"kind": 7, "features": "nope"})
+    assert p.kind == "user"
+    assert p.features == frozenset()
+
+
+def test_alert_event_parses_subject_id():
+    a = AlertEvent.from_api(
+        {"id": "e1", "alertId": "r1", "environmentId": "env1", "subjectId": "c1"}
+    )
+    assert a.subject_id == "c1"
+    assert AlertEvent.from_api({"id": "e2"}).subject_id is None
+
+
+def test_approval_parses_requester_and_counts():
+    a = Approval.from_api(load("approval.json"))
+    assert (a.requester_id, a.requester_name) == ("u1", "ha")
+    assert (a.required_approvers, a.approvals_count) == (1, 1)
+
+
+def test_approval_counts_default_to_zero():
+    a = Approval.from_api({"id": "x"})
+    assert (a.requester_id, a.requester_name) == (None, "")
+    assert (a.required_approvers, a.approvals_count) == (0, 0)
+
+
+def test_health_record_parses_fixture():
+    raw = load("health_summary.json")["containers"]
+    first = HealthRecord.from_api(raw[0])
+    assert first == HealthRecord(
+        container_id="c1",
+        container_name="plex",
+        environment_id="env1",
+        uptime_percent=99.5,
+        healthy_percent=98.25,
+        downtime_minutes=42.5,
+        outages=2,
+        transitions=4,
+        has_healthcheck=True,
+        last_failure_at=datetime(2026, 12, 17, 3, 4, 5, tzinfo=UTC),
+        current_state="running",
+        current_health="healthy",
+    )
+    second = HealthRecord.from_api(raw[1])
+    assert second.last_failure_at is None
+    assert second.current_state is None and second.environment_id is None
+    assert second.has_healthcheck is False
+
+
+def test_backup_run_parses_fixture():
+    failed, running = (BackupRun.from_api(d) for d in load("backup_runs.json"))
+    assert failed.id == "r2" and failed.plan_name == "nightly"
+    assert failed.status == "failed" and failed.error == "disk full"
+    assert failed.completed_at == datetime(2026, 12, 18, 2, 0, 9, tzinfo=UTC)
+    assert failed.started_at == datetime(2026, 12, 18, 2, 0, 0, tzinfo=UTC)
+    assert (failed.duration_ms, failed.archive_size) == (9000, 0)
+    assert (failed.container_id, failed.container_name) == ("c1", "plex")
+    assert running.plan_name is None and running.error is None
+    assert running.completed_at is None and running.archive_size == 1048576
+
+
+def test_maintenance_state_parses_fixture():
+    windowed, manual = (MaintenanceState.from_api(d) for d in load("maintenance.json"))
+    assert windowed.environment_id == "env1" and windowed.reason == "Disk swap"
+    assert windowed.until == datetime(2026, 12, 18, 14, 0, tzinfo=UTC)
+    assert (windowed.source, windowed.window_id) == ("window", "w1")
+    assert windowed.started_by == "admin"
+    assert windowed.started_at == datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+    assert manual.until is None and manual.window_id is None and manual.reason == ""
+
+
+def test_maintenance_window_parses_fixture():
+    on, off = (MaintenanceWindow.from_api(d) for d in load("maintenance_windows.json"))
+    assert on == MaintenanceWindow(
+        id="w1",
+        environment_id="env1",
+        name="Patch night",
+        cron="0 2 * * 0",
+        duration_minutes=90,
+        reason="Weekly patching",
+        enabled=True,
+        next_run_at=datetime(2026, 12, 20, 2, 0, tzinfo=UTC),
+    )
+    assert off.enabled is False and off.next_run_at is None and off.environment_id is None
 

@@ -20,8 +20,10 @@ from custom_components.mcharbor.api.models import AlertEvent
 from custom_components.mcharbor.const import (
     ALERT_POLL_INTERVAL,
     CONF_ALERT_NOTIFICATIONS,
+    CONF_FEATURES,
     EVENT_ALERT,
 )
+from custom_components.mcharbor.diagnostics import async_get_config_entry_diagnostics
 from tests._setup import NARROW, env, make_client, make_entry, result, setup
 
 ALERTS = replace(NARROW, permissions=NARROW.permissions | {"alerts.view"})
@@ -167,6 +169,46 @@ async def test_no_alerts_coordinator_without_permission(hass):
     assert hass.states.get(SENSOR) is None
     registry = er.async_get(hass)
     assert registry.async_get_entity_id("sensor", "mcharbor", "inst-1_1_firing_alerts") is None
+
+
+async def test_alerts_feature_off_creates_no_coordinator_polls_nothing_fires_nothing(
+    hass, freezer
+):
+    events = async_capture_events(hass, EVENT_ALERT)
+    client = _client([alert()])
+    entry = await _setup(hass, client, options={CONF_FEATURES: {"alerts": False}})
+    assert entry.state.name == "LOADED"
+    assert entry.runtime_data.alerts is None
+    client.get_firing_alerts.assert_not_called()
+    assert hass.states.get(SENSOR) is None
+    for _ in range(3):
+        freezer.tick(timedelta(seconds=ALERT_POLL_INTERVAL.total_seconds() + 1))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+    client.get_firing_alerts.assert_not_called()
+    assert events == []
+    assert async_get_persistent_notifications(hass) == {}
+
+
+async def test_alerts_feature_on_by_default_keeps_polling(hass, freezer):
+    client = _client()
+    entry = await _setup(hass, client)
+    assert isinstance(entry.runtime_data.alerts, AlertsCoordinator)
+    calls = client.get_firing_alerts.await_count
+    freezer.tick(timedelta(seconds=ALERT_POLL_INTERVAL.total_seconds() + 1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert client.get_firing_alerts.await_count > calls
+
+
+async def test_diagnostics_without_alerts_coordinator(hass):
+    entry = await _setup(hass, _client(), options={CONF_FEATURES: {"alerts": False}})
+    info = await async_get_config_entry_diagnostics(hass, entry)
+    assert info["mcharbor"]["alerts"] == {
+        "present": False,
+        "last_update_success": None,
+        "firing": 0,
+    }
 
 
 async def test_firing_alerts_sensor_count_and_attributes(hass):

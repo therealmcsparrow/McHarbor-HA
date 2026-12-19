@@ -1,0 +1,95 @@
+blueprint:
+  name: McHarbor - tell me when a container stops
+  description: >-
+    Sends a message when a container stays stopped for a while, and can start it again.
+
+
+    Pick the container's State sensor (it is off by default: enable it under the container's
+    device) or its Running switch (it exists only when the key may control containers).
+    The switch counts as stopped when it is off. The State sensor counts as stopped when it
+    reads exited or dead, not when the container is paused or restarting.
+
+
+    Starting the container again needs the "container_control" feature in the McHarbor
+    options. It also runs when you stop the container yourself, so leave it off if you do.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/container_stopped.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    container:
+      name: Container
+      description: The container's State sensor or Running switch.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: [sensor, switch]
+    wait:
+      name: Wait before telling me
+      description: How long the container must stay stopped. A short restart does not count.
+      default:
+        minutes: 2
+      selector:
+        duration:
+    maintenance:
+      name: Stay quiet during maintenance
+      description: >-
+        Optional. The Maintenance sensor of the environment. While it is on, nothing is sent.
+      default: []
+      selector:
+        entity:
+          integration: mcharbor
+          domain: binary_sensor
+          multiple: true
+    start_again:
+      name: Start the container again
+      description: Call the McHarbor container action "start" after the message.
+      default: false
+      selector:
+        boolean:
+    notify_service:
+      name: Notify service
+      description: The notify action to send the message with, for example notify.mobile_app_pixel.
+      default: notify.notify
+      selector:
+        text:
+
+variables:
+  maintenance_sensors: !input maintenance
+  start_again: !input start_again
+
+triggers:
+  - trigger: state
+    entity_id: !input container
+    for: !input wait
+
+conditions:
+  - condition: template
+    alias: Stopped, not just unavailable
+    value_template: >-
+      {{ trigger.to_state.state in ['off', 'exited', 'dead']
+         and trigger.from_state is not none
+         and trigger.from_state.state not in ['unavailable', 'unknown'] }}
+  - condition: template
+    alias: Not in maintenance
+    value_template: >-
+      {{ maintenance_sensors | select('is_state', 'on') | list | length == 0 }}
+
+actions:
+  - action: !input notify_service
+    data:
+      title: McHarbor
+      message: "{{ trigger.to_state.name }} has stopped."
+  - if:
+      - condition: template
+        value_template: "{{ start_again }}"
+    then:
+      - action: mcharbor.container_action
+        target:
+          entity_id: !input container
+        data:
+          action: start
+        continue_on_error: true
+
+mode: queued
+max_exceeded: silent

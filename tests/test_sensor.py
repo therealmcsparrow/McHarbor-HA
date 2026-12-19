@@ -8,14 +8,17 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from custom_components.mcharbor.api.errors import McHarborPermissionError
 from custom_components.mcharbor.api.models import Container, HostDisk, Permissions
-from custom_components.mcharbor.const import DOMAIN
+from custom_components.mcharbor.const import CONF_FEATURES, DOMAIN
 from tests._setup import (
     HOST_INFO,
     IID,
     NARROW,
     PROJECT,
+    backup_run,
     container,
+    health_record,
     make_client,
     make_entry,
     pre_enable,
@@ -327,3 +330,218 @@ async def test_host_last_boot_is_stable_between_polls(hass):
     await entry.runtime_data.hosts["1"].async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get("sensor.local_last_boot").state != first
+
+
+# ---- health, uptime and backups ------------------------------------------------------
+
+WITH_BACKUPS = replace(NARROW, permissions=NARROW.permissions | {"backups.view"})
+
+
+def _insight_client(containers=None, runs=(), health=None):
+    client = make_client(
+        containers=containers
+        if containers is not None
+        else [
+            container("plex", cid="c1", status="Up 2 hours (healthy)"),
+            container("standalone", stack=None, cid="c2"),
+        ]
+    )
+    client.get_health_summary.return_value = (
+        health
+        if health is not None
+        else [health_record("c1", "plex"), health_record("c2", "standalone", uptime=100)]
+    )
+    client.get_backup_runs.return_value = list(runs)
+    return client
+
+
+async def _setup_insights(hass, client, perms=WITH_BACKUPS, **options):
+    entry = make_entry(**options)
+    await setup(hass, entry, client, validation=result(perms=perms))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return entry
+
+
+async def test_health_enum_from_live_list(hass):
+    client = _insight_client(
+        containers=[
+            container("plex", status="Up 2 hours (healthy)"),
+            container("web", status="Up 5 minutes (unhealthy)"),
+            container("api", status="Up 3 seconds (health: starting)"),
+            container("standalone", stack=None, status="Up 2 hours"),
+        ]
+    )
+    await _setup_insights(hass, client)
+    states = {
+        name: hass.states.get(f"sensor.{name}_health")
+        for name in ("plex", "web", "api", "standalone")
+    }
+    assert {n: s.state for n, s in states.items()} == {
+        "plex": "healthy",
+        "web": "unhealthy",
+        "api": "starting",
+        "standalone": "none",
+    }
+    assert states["plex"].attributes["options"] == ["healthy", "unhealthy", "starting", "none"]
+    # No extra poll: it comes from the live container list.
+    assert client.get_health_summary.await_count == 1
+
+
+async def test_uptime_equals_uptime_percent(hass):
+    await _setup_insights(hass, _insight_client())
+    state = hass.states.get("sensor.plex_uptime")
+    assert float(state.state) == 99.5
+    assert state.attributes["unit_of_measurement"] == "%"
+    assert state.attributes["outages"] == 2
+    assert state.attributes["downtime_minutes"] == 42.5
+    assert state.attributes["observed_days"] == 5
+    assert dt_util.parse_datetime(state.attributes["last_failure_at"]) == dt_util.parse_datetime(
+        "2026-12-17T03:04:05Z"
+    )
+    assert float(hass.states.get("sensor.standalone_uptime").state) == 100
+
+
+async def test_uptime_unavailable_without_a_record(hass):
+    client = _insight_client(health=[health_record("c1", "plex")])
+    await _setup_insights(hass, client)
+    assert hass.states.get("sensor.plex_uptime").state == "99.5"
+    assert hass.states.get("sensor.standalone_uptime").state == "unavailable"
+
+
+async def test_last_backup_timestamp_and_attrs(hass):
+    runs = [
+        backup_run(
+            "c1", "r3", status="failure", started="2026-12-18T02:00:00Z",
+            error="disk full", planName="nightly",
+        ),
+        backup_run(
+            "c1", "r2", started="2026-12-17T02:00:00Z",
+            completedAt="2026-12-17T02:05:00Z", planName="nightly", archiveSize=2048,
+        ),
+        backup_run("c1", "r1", started="2026-12-16T02:00:00Z", completedAt="2026-12-16T02:05:00Z"),
+    ]
+    await _setup_insights(hass, _insight_client(runs=runs))
+    state = hass.states.get("sensor.plex_last_backup")
+    assert dt_util.parse_datetime(state.state) == dt_util.parse_datetime("2026-12-17T02:05:00Z")
+    # The attributes describe the newest run, which failed.
+    assert state.attributes["status"] == "failure"
+    assert state.attributes["plan"] == "nightly"
+    assert state.attributes["error"] == "disk full"
+    assert state.attributes["size"] == 1024
+    # A container without a run has no such sensor.
+    assert er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{IID}_1_container_standalone_last_backup"
+    ) is None
+
+
+async def test_last_backup_without_a_successful_run_is_unknown(hass):
+    runs = [backup_run("c1", "r1", status="failure", error="boom")]
+    await _setup_insights(hass, _insight_client(runs=runs))
+    state = hass.states.get("sensor.plex_last_backup")
+    assert state.state == "unknown"
+    assert state.attributes["status"] == "failure"
+
+
+async def test_last_backup_appears_when_the_first_run_arrives(hass, freezer):
+    client = _insight_client()
+    entry = await _setup_insights(hass, client)
+    assert hass.states.get("sensor.plex_last_backup") is None
+    client.get_backup_runs.return_value = [backup_run("c1")]
+    await entry.runtime_data.backups["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.plex_last_backup") is not None
+
+
+async def test_failed_backups_24h_count(hass, freezer):
+    freezer.move_to("2026-12-18T12:00:00Z")
+    runs = [
+        backup_run("c1", "r1", status="failure", started="2026-12-18T02:00:00Z"),
+        backup_run("c2", "r2", status="failed", started="2026-12-17T13:00:00Z"),
+        backup_run("c1", "r3", status="failure", started="2026-12-17T11:00:00Z"),  # too old
+        backup_run("c1", "r4", status="success", started="2026-12-18T03:00:00Z"),
+        backup_run(
+            "c1", "r5", status="failure", started="2026-12-18T04:00:00Z", operation="restore"
+        ),
+    ]
+    await _setup_insights(hass, _insight_client(runs=runs))
+    assert hass.states.get("sensor.local_failed_backups").state == "2"
+
+
+async def test_failed_backups_zero_without_runs(hass):
+    await _setup_insights(hass, _insight_client())
+    assert hass.states.get("sensor.local_failed_backups").state == "0"
+
+
+async def test_no_backup_entities_without_permission(hass):
+    client = _insight_client(runs=[backup_run("c1")])
+    await _setup_insights(hass, client, perms=NARROW)
+    registry = er.async_get(hass)
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{IID}_1_failed_backups") is None
+    assert registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{IID}_1_container_plex_last_backup"
+    ) is None
+    client.get_backup_runs.assert_not_called()
+    # Health is separate and stays.
+    assert hass.states.get("sensor.plex_uptime") is not None
+
+
+async def test_feature_off_creates_no_entities(hass):
+    client = _insight_client(runs=[backup_run("c1")])
+    entry = await _setup_insights(
+        hass, client, **{CONF_FEATURES: {"health": False, "backups": False}}
+    )
+    assert entry.runtime_data.health == {} and entry.runtime_data.backups == {}
+    created = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    suffixes = ("_health", "_uptime", "_last_backup", "_failed_backups")
+    assert not [e for e in created if e.unique_id.endswith(suffixes)]
+    for entity_id in (
+        "sensor.plex_health",
+        "sensor.plex_uptime",
+        "sensor.plex_last_backup",
+        "sensor.local_failed_backups",
+    ):
+        assert hass.states.get(entity_id) is None
+
+
+async def test_unavailable_after_the_feature_endpoint_refuses(hass):
+    client = _insight_client(runs=[backup_run("c1")])
+    entry = await _setup_insights(hass, client)
+    assert hass.states.get("sensor.plex_uptime").state == "99.5"
+    # The key was edited in McHarbor: the coordinator stops and the sensors say so.
+    coordinator = entry.runtime_data.health["1"]
+    coordinator._stop(McHarborPermissionError())
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.plex_uptime").state == "unavailable"
+
+
+async def test_filters_apply_to_container_sensors(hass):
+    containers = [
+        container("plex", stack="media", cid="c1", status="Up (healthy)"),
+        container("redis", stack="other", cid="c3", status="Up (healthy)"),
+        container("standalone", stack=None, cid="c2"),
+    ]
+    client = _insight_client(
+        containers=containers,
+        runs=[backup_run("c1"), backup_run("c3", "r9"), backup_run("c2", "r8")],
+        health=[
+            health_record("c1", "plex"),
+            health_record("c3", "redis"),
+            health_record("c2", "standalone"),
+        ],
+    )
+    client.get_stacks.return_value = [stack("media"), stack("other")]
+    entry = await _setup_insights(hass, client, stacks=["media"])
+    registry = er.async_get(hass)
+    mine = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.unique_id.endswith(("_health", "_uptime", "_last_backup"))
+    }
+    assert mine == {
+        f"{IID}_1_container_plex_health",
+        f"{IID}_1_container_plex_uptime",
+        f"{IID}_1_container_plex_last_backup",
+    }
+    # Environment entities are never filtered.
+    assert hass.states.get("sensor.local_failed_backups") is not None

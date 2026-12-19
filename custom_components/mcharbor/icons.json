@@ -1,7 +1,15 @@
 {
   "entity": {
     "binary_sensor": {
-      "connected": { "default": "mdi:lan-connect", "state": { "off": "mdi:lan-disconnect" } }
+      "connected": { "default": "mdi:lan-connect", "state": { "off": "mdi:lan-disconnect" } },
+      "maintenance": { "default": "mdi:wrench-outline", "state": { "on": "mdi:wrench" } }
+    },
+    "calendar": {
+      "maintenance_calendar": { "default": "mdi:calendar-wrench" }
+    },
+    "event": {
+      "alerts": { "default": "mdi:bell-alert-outline" },
+      "approvals": { "default": "mdi:clipboard-check-outline" }
     },
     "button": {
       "restart": { "default": "mdi:restart" },
@@ -29,10 +37,21 @@
       "status": { "default": "mdi:layers-triple" },
       "state": { "default": "mdi:cube-outline" },
       "cpu": { "default": "mdi:cpu-64-bit" },
-      "memory": { "default": "mdi:memory" }
+      "memory": { "default": "mdi:memory" },
+      "health": { "default": "mdi:heart-pulse" },
+      "uptime": { "default": "mdi:timeline-clock-outline" },
+      "last_backup": { "default": "mdi:backup-restore" },
+      "failed_backups": { "default": "mdi:alert-circle-outline" }
     },
     "switch": {
       "running": { "default": "mdi:play-box-outline", "state": { "off": "mdi:stop-circle-outline" } }
     }
+  },
+  "services": {
+    "container_action": { "service": "mdi:docker" },
+    "stack_action": { "service": "mdi:layers-outline" },
+    "acknowledge_alert": { "service": "mdi:bell-check-outline" },
+    "approve": { "service": "mdi:check-decagram-outline" },
+    "deny": { "service": "mdi:close-octagon-outline" }
   }
 }

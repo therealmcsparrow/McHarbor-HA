@@ -8,11 +8,23 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .api.models import is_transient_name
 from .const import DOMAIN
+from .features import entity_features, scoped_permissions
+from .filters import (
+    DEVICE_CONTAINER,
+    DEVICE_ENVIRONMENT,
+    DEVICE_INSTANCE,
+    DEVICE_STACK,
+    Selection,
+    follows_container,
+    follows_stack,
+    gated_feature,
+)
 
 if TYPE_CHECKING:
     from . import McHarborConfigEntry, McHarborData
@@ -79,6 +91,107 @@ def remove_transient_devices(
         found = container_name(data, device)
         if found is not None and is_transient_name(found[1]):
             registry.async_remove_device(device.id)
+
+
+def remove_unfollowed_devices(
+    registry: dr.DeviceRegistry, entry: McHarborConfigEntry, data: McHarborData
+) -> None:
+    """Drop container and stack devices the include filters no longer follow.
+
+    Runs at setup, so a changed selection takes effect on reload. A device is judged only
+    when McHarbor still has its object and the environment was read: one that is gone is
+    left to `GoneDeviceRemover`, and an unreadable environment is never judged. A stack
+    device is dropped only when no environment follows it.
+    """
+    selection = Selection.from_options(entry.options)
+    if selection.is_empty:
+        return
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        if (found := container_name(data, device)) is not None:
+            env_id, name = found
+            snapshot = data.environments[env_id].data
+            container = snapshot.containers.get(name) if snapshot is not None else None
+            if container is not None and not follows_container(selection, container):
+                registry.async_remove_device(device.id)
+        elif (stack := stack_name(data, device)) is not None:
+            if _stack_unfollowed(data, selection, stack):
+                registry.async_remove_device(device.id)
+
+
+def _device_kind(data: McHarborData, device: dr.DeviceEntry) -> tuple[str, str, str | None] | None:
+    """(kind, device identifier, environment id or None) of a device of this entry."""
+    if (found := container_name(data, device)) is not None:
+        env_id, name = found
+        return DEVICE_CONTAINER, f"{data.instance_id}_{env_id}_container_{name}", env_id
+    if (stack := stack_name(data, device)) is not None:
+        return DEVICE_STACK, f"{data.instance_id}_stack_{stack}", None
+    for domain, identifier in device.identifiers:
+        if domain != DOMAIN:
+            continue
+        if identifier == data.instance_id:
+            return DEVICE_INSTANCE, identifier, None
+        for env_id in data.environments:
+            if identifier == f"{data.instance_id}_{env_id}":
+                return DEVICE_ENVIRONMENT, identifier, env_id
+    return None
+
+
+def remove_disabled_feature_entities(
+    entities: er.EntityRegistry,
+    devices: dr.DeviceRegistry,
+    entry: McHarborConfigEntry,
+    data: McHarborData,
+) -> None:
+    """Drop entities of features that are not on, so they do not linger as unavailable.
+
+    Runs at setup, so switching a feature off (or losing the permission behind it) takes
+    effect on reload. The rule is `entity_features`, the one the platforms create entities
+    by; which feature an entity belongs to comes from the table in `filters`. An entity is
+    judged by the permissions of its environment; stack entities carry no environment, so
+    they stay while any environment still has the feature. Entities of an environment this
+    entry does not follow, and entities the table does not know, are left alone.
+    """
+    enabled = {
+        env_id: entity_features(scoped_permissions(data.permissions, env_id), entry.options)
+        for env_id in data.environments
+    }
+    anywhere = frozenset().union(*enabled.values())
+    # The instance device's entities (approvals) are judged by the key as a whole.
+    instance = entity_features(data.permissions, entry.options)
+    for entity in er.async_entries_for_config_entry(entities, entry.entry_id):
+        device = devices.async_get(entity.device_id) if entity.device_id else None
+        kind = _device_kind(data, device) if device is not None else None
+        if kind is None:
+            continue
+        device_kind, identifier, env_id = kind
+        prefix = f"{identifier}_"
+        if not entity.unique_id.startswith(prefix):
+            continue
+        feature = gated_feature(device_kind, entity.unique_id.removeprefix(prefix))
+        if feature is None:
+            continue
+        if device_kind == DEVICE_INSTANCE:
+            allowed = instance
+        elif not enabled:
+            continue  # no environment was set up: nothing to judge the others by
+        else:
+            allowed = anywhere if env_id is None else enabled[env_id]
+        if feature not in allowed:
+            entities.async_remove(entity.entity_id)
+
+
+def _stack_unfollowed(data: McHarborData, selection: Selection, stack: str) -> bool:
+    """True if every environment was read, one has the stack, and none follows it."""
+    present = False
+    for coordinator in data.environments.values():
+        snapshot = coordinator.data
+        if snapshot is None:
+            return False
+        if stack in snapshot.stacks:
+            present = True
+            if follows_stack(selection, stack, snapshot.containers.values()):
+                return False
+    return present
 
 
 def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:

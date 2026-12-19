@@ -9,13 +9,43 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_API_KEY, CONF_URL
+from .const import (
+    ASSIST_FOLLOW,
+    ASSIST_MODES,
+    CONF_API_KEY,
+    CONF_APPROVER_TARGETS,
+    CONF_ASSIST,
+    CONF_CONTAINERS,
+    CONF_LABELS,
+    CONF_NOTIFY_TARGETS,
+    CONF_PHONE_MAP,
+    CONF_STACKS,
+    CONF_UNLOCK_APPROVE,
+    CONF_UNLOCK_INSTALL,
+    CONF_URL,
+)
+from .features import FEATURES, feature_state, supports_on_behalf
+from .services import identity_mode
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from . import McHarborConfigEntry
 
 REDACTED = "**REDACTED**"
-TO_REDACT = {CONF_API_KEY, CONF_URL}
+# Secrets and personal data. The phone map holds McHarbor user names, the targets hold the
+# names of people's phones, and the filters hold names of stacks, containers and labels.
+# Only their counts are shown (see `_settings`).
+TO_REDACT = {
+    CONF_API_KEY,
+    CONF_URL,
+    CONF_PHONE_MAP,
+    CONF_NOTIFY_TARGETS,
+    CONF_APPROVER_TARGETS,
+    CONF_STACKS,
+    CONF_CONTAINERS,
+    CONF_LABELS,
+}
 
 # Every pattern below is anchored on a fixed shape with bounded repeats (one scheme is at
 # most 32 characters, one group at most 4), so a match attempt costs a constant number
@@ -110,6 +140,48 @@ def _walk(value: Any) -> Any:
     return value
 
 
+def _count(value: Any) -> int:
+    """How many non-blank strings a list option holds (never the strings)."""
+    if not isinstance(value, (list, tuple)):
+        return 0
+    return sum(1 for item in value if isinstance(item, str) and item.strip())
+
+
+def _flag(options: Mapping[str, Any], key: str) -> bool:
+    value = options.get(key, True)
+    return value if isinstance(value, bool) else True
+
+
+def _settings(entry: McHarborConfigEntry) -> dict[str, Any]:
+    """The settings of this release as flags and counts, read the way the code reads them.
+
+    The phone map, the notify targets and the open buttons are shown as numbers only: the
+    map holds McHarbor user names, the targets name people's phones, and a button is a
+    secret. The token store itself is never read, only its size.
+    """
+    data = entry.runtime_data
+    options = entry.options
+    phone_map = options.get(CONF_PHONE_MAP)
+    mapped = (
+        sum(1 for v in phone_map.values() if isinstance(v, str) and v.strip())
+        if isinstance(phone_map, dict)
+        else 0
+    )
+    assist = options.get(CONF_ASSIST, ASSIST_FOLLOW)
+    return {
+        "kind": data.permissions.kind,
+        "approval_identity": identity_mode(options),
+        "on_behalf_supported": supports_on_behalf(data.permissions),
+        "assist": assist if assist in ASSIST_MODES else ASSIST_FOLLOW,
+        "unlock_approve": _flag(options, CONF_UNLOCK_APPROVE),
+        "unlock_install": _flag(options, CONF_UNLOCK_INSTALL),
+        "notify_targets": _count(options.get(CONF_NOTIFY_TARGETS)),
+        "approver_targets": _count(options.get(CONF_APPROVER_TARGETS)),
+        "phone_map": mapped,
+        "open_buttons": len(data.notify.tokens) if data.notify is not None else 0,
+    }
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: McHarborConfigEntry
 ) -> dict[str, Any]:
@@ -142,6 +214,10 @@ async def async_get_config_entry_diagnostics(
             "wildcard": perms.wildcard,
             "permissions": sorted(perms.permissions),
             "environment_permissions": sorted(scoped),
+            "features": {
+                f.key: str(feature_state(f.key, perms, entry.options).state) for f in FEATURES
+            },
+            "settings": _settings(entry),
             "environments": environments,
             "alerts": {
                 "present": alerts is not None,

@@ -58,7 +58,53 @@
   },
   "entity": {
     "binary_sensor": {
-      "connected": { "name": "Connected" }
+      "connected": { "name": "Connected" },
+      "maintenance": {
+        "name": "Maintenance",
+        "state_attributes": {
+          "reason": { "name": "Reason" },
+          "until": { "name": "Until" },
+          "source": { "name": "Source" }
+        }
+      }
+    },
+    "calendar": {
+      "maintenance_calendar": { "name": "Maintenance" }
+    },
+    "event": {
+      "alerts": {
+        "name": "Alerts",
+        "state_attributes": {
+          "event_type": { "state": { "firing": "Firing", "resolved": "Resolved" } },
+          "alert": { "name": "Alert" },
+          "alert_name": { "name": "Alert name" },
+          "severity": { "name": "Severity" },
+          "subject": { "name": "Subject" },
+          "message": { "name": "Message" },
+          "can_acknowledge": { "name": "Can acknowledge" }
+        }
+      },
+      "approvals": {
+        "name": "Approvals",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "requested": "Requested",
+              "approved": "Approved",
+              "denied": "Denied",
+              "expired": "Expired",
+              "cancelled": "Cancelled",
+              "executed": "Executed"
+            }
+          },
+          "approval": { "name": "Approval" },
+          "category": { "name": "Category" },
+          "resource": { "name": "Resource" },
+          "requester": { "name": "Requester" },
+          "environment": { "name": "Environment" },
+          "expires_at": { "name": "Expires at" }
+        }
+      }
     },
     "button": {
       "restart": { "name": "Restart" },
@@ -127,7 +173,35 @@
         }
       },
       "cpu": { "name": "CPU" },
-      "memory": { "name": "Memory" }
+      "memory": { "name": "Memory" },
+      "health": {
+        "name": "Health",
+        "state": {
+          "healthy": "Healthy",
+          "unhealthy": "Unhealthy",
+          "starting": "Starting",
+          "none": "No health check"
+        }
+      },
+      "uptime": {
+        "name": "Uptime",
+        "state_attributes": {
+          "outages": { "name": "Outages" },
+          "downtime_minutes": { "name": "Downtime minutes" },
+          "last_failure_at": { "name": "Last failure" },
+          "observed_days": { "name": "Observed days" }
+        }
+      },
+      "last_backup": {
+        "name": "Last backup",
+        "state_attributes": {
+          "status": { "name": "Last run status" },
+          "plan": { "name": "Plan" },
+          "size": { "name": "Size" },
+          "error": { "name": "Error" }
+        }
+      },
+      "failed_backups": { "name": "Failed backups" }
     },
     "switch": {
       "running": { "name": "Running" }
@@ -145,12 +219,67 @@
     },
     "bulk_action_failed": {
       "message": "{failed} of {total} containers could not be changed: {containers}. Check the Home Assistant log."
+    },
+    "target_not_mcharbor": {
+      "message": "The target is not a McHarbor entity."
+    },
+    "target_wrong_kind": {
+      "message": "This action does not work on that kind of McHarbor entity."
+    },
+    "entry_not_loaded": {
+      "message": "The McHarbor connection of that entity is not loaded."
+    },
+    "feature_unavailable": {
+      "message": "The {feature} feature is off, or the McHarbor API key cannot use it."
+    },
+    "alert_unknown": {
+      "message": "That alert is not firing in this environment."
+    },
+    "alert_not_acknowledgeable": {
+      "message": "McHarbor did not say what this alert fired for, so it cannot be acknowledged from Home Assistant."
+    },
+    "approval_unknown": {
+      "message": "That approval is not pending."
+    },
+    "update_unavailable": {
+      "message": "There is no update to install any more."
+    },
+    "approval_closed": {
+      "message": "That approval is no longer open: it was decided, expired or withdrawn."
+    },
+    "approval_already_decided": {
+      "message": "Someone else already decided that approval."
+    },
+    "decide_denied": {
+      "message": "McHarbor refused the decision. The API key, or the McHarbor user the phone maps to, may lack the permission to decide this request."
+    },
+    "identity_unmapped": {
+      "message": "Your Home Assistant user has no phone that is mapped to a McHarbor user. Map it in the integration options."
+    },
+    "identity_ambiguous": {
+      "message": "Your phones are mapped to different McHarbor users. Keep one McHarbor user per Home Assistant user."
+    },
+    "on_behalf_unsupported": {
+      "message": "This McHarbor cannot decide on behalf of a user. Update McHarbor or choose another identity option."
+    },
+    "separation_of_duties": {
+      "message": "You cannot decide a request you made yourself."
+    },
+    "on_behalf_rejected": {
+      "message": "McHarbor does not accept that user to decide on behalf. Check the phone map and the user's permissions."
+    },
+    "invalid_data": {
+      "message": "The action data is not valid."
     }
   },
   "issues": {
     "key_too_broad": {
       "title": "McHarbor API key has more access than needed",
       "description": "The API key used by Home Assistant holds permissions beyond what this integration needs: {extra}. Create a narrower key in McHarbor and use it to reauthenticate the integration."
+    },
+    "permission_unused": {
+      "title": "McHarbor API key holds permissions no feature uses",
+      "description": "The API key used by Home Assistant holds permissions that no enabled feature uses. Each is listed with the feature that would use it: {unused}. Turn that feature on in the integration options, or create a narrower key in McHarbor and use it to reauthenticate the integration."
     },
     "key_too_broad_commercial": {
       "title": "McHarbor API key is too broad for a commercial install",
@@ -159,22 +288,165 @@
   },
   "options": {
     "step": {
-      "init": {
-        "title": "McHarbor options",
+      "follow": {
+        "title": "What to follow (1 of 3)",
+        "description": "Choose what Home Assistant follows. Leave stacks, containers and labels empty to follow everything. A container is followed when its stack or its name is listed, or when one of its labels matches. A stack is followed when it is listed or one of its containers is followed. Write labels as key=value.\n\nNow: {devices} devices, up to {entities} entities.",
         "data": {
           "environments": "Environments",
+          "stacks": "Stacks",
+          "containers": "Containers",
+          "labels": "Labels"
+        },
+        "data_description": {
+          "stacks": "Stack names. Type a name to add one that is not listed.",
+          "containers": "Container names. Type a name to add one that is not listed.",
+          "labels": "One key=value per entry, for example com.example.team=media."
+        }
+      },
+      "features": {
+        "title": "Features (2 of 3)",
+        "description": "Your selection: {devices} devices, up to {entities} entities.\n\n{status}\n\nSwitch features on or off below. A feature that the API key or McHarbor cannot support has no switch. Close this dialog to discard your changes.",
+        "data": {
+          "feature_core": "Containers, stacks and events",
+          "feature_host": "Host sensors",
+          "feature_updates": "Update entities",
+          "feature_stack_control": "Stack switches and buttons",
+          "feature_container_control": "Container switches and buttons",
+          "feature_follow_through": "Follow-through on held actions",
+          "feature_health": "Container health",
+          "feature_backups": "Backups",
+          "feature_maintenance": "Maintenance",
+          "feature_alerts": "Firing alerts sensor",
+          "feature_alert_ack": "Acknowledge alerts",
+          "feature_approvals": "Approvals",
+          "feature_approve": "Approve and deny",
+          "feature_notify_updates": "Notify about updates",
+          "feature_notify_alerts": "Notify about alerts",
+          "feature_notify_approvals": "Notify about approvals"
+        },
+        "data_description": {
+          "feature_notify_updates": "Needs notify targets, which you choose in the next step.",
+          "feature_notify_alerts": "Needs notify targets, which you choose in the next step.",
+          "feature_notify_approvals": "Needs approver targets, which you choose in the next step."
+        }
+      },
+      "behaviour": {
+        "title": "Behaviour (3 of 3)",
+        "data": {
           "update_interval_hours": "Update check interval (hours)",
           "alert_notifications": "Alert notifications",
-          "remove_gone_hours": "Remove devices of deleted containers and stacks after (hours)"
+          "remove_gone_hours": "Remove devices of deleted containers and stacks after (hours)",
+          "assist": "Voice assistants and AI",
+          "notify_targets": "Notify targets",
+          "approver_targets": "Approver targets",
+          "unlock_approve": "Phone unlock for Approve",
+          "unlock_install": "Phone unlock for Install",
+          "approval_identity": "Who McHarbor records as approver",
+          "phone_map": "Phone to McHarbor user"
         },
         "data_description": {
           "update_interval_hours": "How often to check for image updates. Minimum 1 hour.",
-          "remove_gone_hours": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many hours. 0 never removes it; you can still delete it yourself from the device page."
+          "remove_gone_hours": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many hours. 0 never removes it; you can still delete it yourself from the device page.",
+          "assist": "Follow Home Assistant leaves it to Home Assistant, which exposes new switches to voice by default. Hide controls keeps switches, buttons and updates away from voice and AI. Hide everything keeps every McHarbor entity away. This only affects entities created after you change it; existing entities keep their exposure.",
+          "notify_targets": "Phones that get alert and update notifications (notify.mobile_app_* services).",
+          "approver_targets": "Phones that may approve or deny. Must be among the notify targets.",
+          "unlock_approve": "Ask for the phone to be unlocked before Approve works.",
+          "unlock_install": "Ask for the phone to be unlocked before Install works.",
+          "approval_identity": "Basic: the note names the Home Assistant user. Phone map: the note names the McHarbor user linked to the phone, and Approve is hidden on the requester's own phone. On behalf: McHarbor decides as that user (needs a McHarbor that supports it).",
+          "phone_map": "One notify.mobile_app_name=McHarbor user per entry. Needed for Phone map and On behalf, for every approver target."
         }
       }
     },
     "error": {
-      "no_environments_selected": "Select at least one environment."
+      "no_environments_selected": "Select at least one environment.",
+      "invalid_label": "Write each label as key=value.",
+      "invalid_phone_map": "Write each entry as notify.mobile_app_name=McHarbor user.",
+      "duplicate_phone_map": "Each phone may appear only once in the phone map.",
+      "unknown_phone": "A phone in the map is not registered in the Home Assistant mobile app, or two phones share its name. Rename one of them.",
+      "phone_map_required": "Phone map and On behalf need a McHarbor user for every approver target.",
+      "approvers_not_in_targets": "Every approver target must also be a notify target.",
+      "on_behalf_unsupported": "This McHarbor cannot decide on behalf of a user."
+    }
+  },
+  "services": {
+    "container_action": {
+      "name": "Container action",
+      "description": "Starts, stops or restarts a container.",
+      "fields": {
+        "action": { "name": "Action", "description": "What to do with the container." }
+      }
+    },
+    "stack_action": {
+      "name": "Stack action",
+      "description": "Brings a stack up, stops it or restarts it.",
+      "fields": {
+        "action": { "name": "Action", "description": "What to do with the stack." }
+      }
+    },
+    "acknowledge_alert": {
+      "name": "Acknowledge alert",
+      "description": "Acknowledges a firing alert in McHarbor. Administrators only.",
+      "fields": {
+        "alert": {
+          "name": "Alert",
+          "description": "The id of the alert, as in the data of the alert event."
+        }
+      }
+    },
+    "approve": {
+      "name": "Approve request",
+      "description": "Approves a pending request in McHarbor. Administrators only. McHarbor records who approved as set in the integration options.",
+      "fields": {
+        "approval": {
+          "name": "Approval",
+          "description": "The id of the approval, as in the data of the approval event."
+        },
+        "note": { "name": "Note", "description": "An optional note added to the decision." }
+      }
+    },
+    "deny": {
+      "name": "Deny request",
+      "description": "Denies a pending request in McHarbor. Administrators only.",
+      "fields": {
+        "approval": {
+          "name": "Approval",
+          "description": "The id of the approval, as in the data of the approval event."
+        },
+        "note": { "name": "Note", "description": "An optional note added to the decision." }
+      }
+    }
+  },
+  "selector": {
+    "container_action": {
+      "options": { "start": "Start", "stop": "Stop", "restart": "Restart" }
+    },
+    "stack_action": {
+      "options": { "up": "Up", "stop": "Stop", "restart": "Restart" }
+    },
+    "assist": {
+      "options": {
+        "follow": "Follow Home Assistant",
+        "hide_controls": "Hide controls from voice and AI",
+        "hide_all": "Hide everything"
+      }
+    },
+    "feature_status": {
+      "options": {
+        "on": "On",
+        "off": "Off",
+        "on_read_only": "On, read-only: needs {permissions} to act",
+        "waits_for_targets": "On, but waits for notify targets (set them in the next step)",
+        "missing": "Unavailable: needs {permissions}",
+        "needs_service_account": "Unavailable: needs a service-account key",
+        "needs_newer_mcharbor": "Unavailable: needs a newer McHarbor"
+      }
+    },
+    "approval_identity": {
+      "options": {
+        "basic": "Basic",
+        "phone_map": "Phone map",
+        "on_behalf": "On behalf"
+      }
     }
   }
 }

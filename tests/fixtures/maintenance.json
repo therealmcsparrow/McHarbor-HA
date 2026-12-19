@@ -1,0 +1,20 @@
+[
+  {
+    "environmentId": "env1",
+    "environmentName": "Home",
+    "reason": "Disk swap",
+    "until": "2026-12-18T14:00:00Z",
+    "drain": false,
+    "source": "window",
+    "windowId": "w1",
+    "startedBy": "admin",
+    "startedAt": "2026-12-18T12:00:00Z"
+  },
+  {
+    "environmentId": "env2",
+    "reason": "",
+    "source": "manual",
+    "startedBy": "admin",
+    "startedAt": "2026-12-18T12:30:00Z"
+  }
+]

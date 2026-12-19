@@ -1,0 +1,99 @@
+blueprint:
+  name: McHarbor - install an update at a chosen time when a toggle is on
+  description: >-
+    Tells you when an update is available and installs it later, at a time you choose, but
+    only if a helper toggle is on. The toggle is the "yes". It switches itself off after the
+    install time.
+
+
+    This blueprint sends a plain message with no buttons. If you turned on the phone
+    notifications for updates in the McHarbor options, the integration already sends an
+    Install button to your phone; use that for a quick yes, and use this blueprint when you
+    would rather confirm from a dashboard.
+
+
+    Create the helper under Settings, Devices and services, Helpers, Toggle. Installing
+    needs the "stack_control" or "container_control" feature in the McHarbor options.
+  domain: automation
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/scheduled_update.yaml
+  homeassistant:
+    min_version: 2026.10.0
+  input:
+    update:
+      name: Update
+      description: The update entity of the container or stack.
+      selector:
+        entity:
+          integration: mcharbor
+          domain: update
+    confirm:
+      name: Confirmation helper
+      description: A toggle helper. Switch it on to allow the install at the install time.
+      selector:
+        entity:
+          domain: input_boolean
+    install_time:
+      name: Install time
+      description: When to install, if the helper is on.
+      default: "03:00:00"
+      selector:
+        time:
+    notify_service:
+      name: Notify service
+      description: The notify action to send the messages with, for example notify.mobile_app_pixel.
+      default: notify.notify
+      selector:
+        text:
+
+variables:
+  update: !input update
+  confirm: !input confirm
+  install_time: !input install_time
+
+triggers:
+  - trigger: state
+    id: available
+    entity_id: !input update
+    to: "on"
+    # Coming back from unavailable is not a new update.
+    not_from: [unavailable, unknown]
+  - trigger: time
+    id: install
+    at: !input install_time
+
+actions:
+  - choose:
+      - alias: An update appeared
+        conditions:
+          - condition: trigger
+            id: available
+        sequence:
+          - action: !input notify_service
+            data:
+              title: McHarbor update
+              message: >-
+                {{ state_attr(update, 'friendly_name') }} has an update. To install it at
+                {{ install_time[:5] }}, switch on {{ state_attr(confirm, 'friendly_name') }}
+                before then.
+      - alias: It is time to install
+        conditions:
+          - condition: trigger
+            id: install
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ is_state(update, 'on') and is_state(confirm, 'on') }}"
+            then:
+              - action: !input notify_service
+                data:
+                  title: McHarbor update
+                  message: "Installing {{ state_attr(update, 'friendly_name') }} now."
+              - action: update.install
+                target:
+                  entity_id: !input update
+                continue_on_error: true
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input confirm
+
+mode: single

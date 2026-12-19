@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from custom_components.mcharbor.features import FEATURES
+
 BASE = Path(__file__).parents[1] / "custom_components" / "mcharbor"
 
 
@@ -16,6 +18,28 @@ def _load(name: str) -> dict:
 
 def test_strings_and_english_translation_are_identical():
     assert _load("strings.json") == _load("translations/en.json")
+
+
+@pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
+def test_features_step_has_a_label_for_every_feature_and_status(name):
+    strings = _load(name)
+    labels = strings["options"]["step"]["features"]["data"]
+    for feature in FEATURES:
+        assert labels.get(f"feature_{feature.key}"), feature.key
+    status = strings["selector"]["feature_status"]["options"]
+    assert set(status) == {
+        "on",
+        "off",
+        "on_read_only",
+        "waits_for_targets",
+        "missing",
+        "needs_service_account",
+        "needs_newer_mcharbor",
+    }
+    assert "{permissions}" in status["missing"]
+    assert "{permissions}" in status["on_read_only"]
+    assert strings["options"]["error"]["duplicate_phone_map"]
+    assert strings["options"]["error"]["unknown_phone"]
 
 
 @pytest.mark.parametrize("name", ["strings.json", "translations/en.json"])
