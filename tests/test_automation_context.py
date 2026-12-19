@@ -244,7 +244,7 @@ async def test_an_event_a_non_admin_fired_is_refused(hass, hass_admin_user):
     client.decide_approval.assert_awaited_once()
 
 
-async def test_a_flood_of_plain_calls_does_not_evict_a_waiting_chain(hass):
+async def test_a_flood_of_plain_calls_does_not_evict_a_waiting_chain(hass, caplog):
     entry, client = await _setup(hass, approvals=[approval()])
     await _waiting(hass)
     bob = await _non_admin(hass)
@@ -254,9 +254,13 @@ async def test_a_flood_of_plain_calls_does_not_evict_a_waiting_chain(hass):
         await hass.services.async_call(
             "probe", "noop", {}, blocking=True, context=Context(user_id=bob.id)
         )
-    await _release(hass)
+    with caplog.at_level(logging.WARNING):
+        await _release(hass)
     _untouched(client)
     assert [e.data["result"] for e in events] == ["denied"]
+    # Traced to Bob through the chain, not refused as a lost chain.
+    assert [e.data["origin_user_id"] for e in events] == [bob.id]
+    assert _origin_warnings(caplog) == []
 
 
 async def test_dropping_a_non_admin_chain_by_size_refuses_until_it_would_expire(hass, caplog):
@@ -517,7 +521,7 @@ def test_size_eviction_drops_plain_calls_before_chains():
     assert len(tracker) == 4
     assert tracker.origin_user_id(Context(parent_id=script.id)) == "u1"
     assert tracker.origin_user_id(Context(parent_id=started.id)) == "u1"
-    assert tracker.lost_origins() == set()
+    assert "u1" not in tracker.lost_origins()  # the chain survived; only plain calls were lost
 
 
 def test_a_dropped_chain_is_lost_until_it_would_have_expired():
@@ -540,8 +544,97 @@ def test_a_dropped_chain_is_lost_until_it_would_have_expired():
     assert tracker.lost_origins() == set()
 
 
-def test_dropping_a_plain_call_is_not_a_loss():
+def test_dropping_an_unexpired_plain_call_is_a_loss():
     tracker = OriginTracker(max_size=1)
     tracker.note(Context(user_id="u1"))
     tracker.note(Context(user_id="u2"))
+    assert tracker.lost_origins() == {"u1"}
+
+
+def test_dropping_an_unexpired_sentence_record_is_a_loss():
+    tracker = OriginTracker(max_size=1)
+    tracker.note(Context(), sentence=True)
+    tracker.note(Context(user_id="u2"))
+    assert tracker.lost_origins() == {origin.SENTENCE_ORIGIN}
+
+
+def test_dropping_an_expired_plain_call_is_not_a_loss():
+    now = [0.0]
+    tracker = OriginTracker(clock=lambda: now[0], max_size=1, max_age=60)
+    tracker.note(Context(user_id="u1"))
+    now[0] = 61
+    tracker.note(Context(user_id="u2"))
     assert tracker.lost_origins() == set()
+
+
+# ---- a flood of user actions ------------------------------------------------------------------
+
+
+async def _flood(hass, user, count=4200):
+    for _ in range(count):
+        hass.bus.async_fire("flood", context=Context(user_id=user.id))
+    await hass.async_block_till_done()
+
+
+def _origin_warnings(caplog):
+    return [
+        r
+        for r in caplog.records
+        if r.name == "custom_components.mcharbor.origin" and r.levelno == logging.WARNING
+    ]
+
+
+async def test_a_flooded_out_toggle_a_non_admin_made_is_refused(hass, hass_admin_user, caplog):
+    """An admin automation watching a toggle (`for:`) has the toggle's context as parent."""
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _build(hass)
+    bob = await _non_admin(hass)
+    events = async_capture_events(hass, EVENT_ACTION)
+    toggle = Context(user_id=bob.id)
+    hass.bus.async_fire("toggle", context=toggle)
+    await _flood(hass, hass_admin_user)
+    with caplog.at_level(logging.WARNING):
+        hass.bus.async_fire(START, context=Context(parent_id=toggle.id))
+        await hass.async_block_till_done(wait_background_tasks=True)
+    _untouched(client)
+    assert [e.data["result"] for e in events] == ["denied"]
+    assert len(_origin_warnings(caplog)) == 1
+
+
+async def test_a_flooded_out_sentence_run_that_waits_is_refused(hass, hass_admin_user, caplog):
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _waiting(hass)
+    events = async_capture_events(hass, EVENT_ACTION)
+    entity = hass.data["automation"].get_entity("automation.approver")
+    # A background task: `async_block_till_done` in `_flood` must not wait for the run.
+    hass.async_create_background_task(
+        entity.async_trigger({"trigger": {"platform": "conversation", "sentence": "go"}}),
+        "sentence run",
+    )
+    for _ in range(20):
+        await asyncio.sleep(0)
+    await _flood(hass, hass_admin_user)
+    with caplog.at_level(logging.WARNING):
+        await _release(hass)
+    _untouched(client)
+    assert [e.data["result"] for e in events] == ["denied"]
+    assert len(_origin_warnings(caplog)) == 1
+
+
+async def test_without_variables_cv_the_integration_loads_and_fails_closed(
+    hass, monkeypatch, caplog
+):
+    """If Home Assistant moves `variables_cv`, a run with no parent context counts as a sentence."""
+    monkeypatch.setattr(origin, "variables_cv", None)
+    with caplog.at_level(logging.WARNING):
+        entry, client = await _setup(hass, approvals=[approval()])
+    assert origin._RUNNING in hass.data
+    await _build(hass)
+    events = async_capture_events(hass, EVENT_ACTION)
+    # A run with no context at all, as a sentence (or a time trigger) starts it.
+    entity = hass.data["automation"].get_entity("automation.approver")
+    await entity.async_trigger({"trigger": {"platform": "time"}})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    _untouched(client)
+    assert [e.data["result"] for e in events] == ["denied"]
+    assert len(_origin_warnings(caplog)) == 1

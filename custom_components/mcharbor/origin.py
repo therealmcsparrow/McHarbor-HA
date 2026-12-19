@@ -19,9 +19,10 @@ and is never an administrator.
 
 Bounds: `MAX_AGE` since a record was last seen, and `MAX_CONTEXTS` records. When the size
 bound is hit, records nothing descends from (plain calls) go first, then the oldest chain
-records. If a chain record is dropped by size before its age limit, the origin of the chains
-that were lost is remembered until that record would have expired (`lost_origins`); the gate
-refuses a call it cannot trace while a lost origin is a non-administrator.
+records. If any record is dropped by size before its age limit, its origin is remembered
+until that record would have expired (`lost_origins`); the gate refuses a call it cannot
+trace while a lost origin is not an active administrator. A plain record counts: it may be
+the parent of a run (a state toggle watched with `for:`) or a sentence run that waits.
 
 The map is kept per Home Assistant, from `async_setup` until Home Assistant stops, not per
 config entry: the services and the context chains are global to Home Assistant.
@@ -36,10 +37,14 @@ from collections.abc import Callable, Mapping
 
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, MATCH_ALL
 from homeassistant.core import Context, Event, HomeAssistant, callback
-from homeassistant.helpers.trace import variables_cv
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN
+
+try:
+    from homeassistant.helpers.trace import variables_cv
+except ImportError:  # Home Assistant moved it: do not fail to load, fail closed instead
+    variables_cv = None  # type: ignore[assignment]
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -101,8 +106,15 @@ class OriginTracker:
             return None
         return self._chain.get(context_id) or self._plain.get(context_id)
 
-    def _drop_chain(self, now: float) -> None:
-        _, (origin, seen) = self._chain.popitem(last=False)
+    def _drop(self, records: OrderedDict[str, _Record], now: float) -> None:
+        """Drop the oldest record by size; if it has not expired, its origin is lost.
+
+        A plain record counts too: a state toggle a user made that an automation watches
+        with `for:` is the parent of the run, and a sentence run that waits in `delay` or
+        `wait` is stored plain. The tracker does not know who is an administrator, so the
+        gate decides: it refuses only when a lost origin is not an active administrator.
+        """
+        _, (origin, seen) = records.popitem(last=False)
         end = seen + self._max_age
         if end > now:
             self._lost[origin] = max(self._lost.get(origin, 0.0), end)
@@ -149,9 +161,9 @@ class OriginTracker:
         (chain if is_chain else plain)[context_id] = (origin, now)
         while len(plain) + len(chain) > self._max_size:
             if plain and (len(plain) > 1 or context_id not in plain):
-                plain.popitem(last=False)
+                self._drop(plain, now)
             elif chain:
-                self._drop_chain(now)
+                self._drop(chain, now)
             else:
                 break
 
@@ -194,7 +206,16 @@ def _started_by_sentence() -> bool:
 
     That trigger passes no context and puts `trigger.platform == "conversation"` into the
     run's variables, which Home Assistant keeps in a context variable while it runs.
+
+    Fallback when `variables_cv` cannot be imported (Home Assistant moved it): a sentence
+    run cannot be told from other runs, so every automation run with no parent context
+    counts as a sentence (`assist`) and is refused. This fails closed: an untraced
+    automation run, such as one a time trigger started, is refused too, rather than
+    letting a sentence run through. The caller has already checked that the run has no
+    user and no parent.
     """
+    if variables_cv is None:
+        return True
     variables = variables_cv.get()
     trigger = variables.get("trigger") if variables else None
     return isinstance(trigger, Mapping) and trigger.get("platform") == "conversation"
@@ -207,6 +228,12 @@ def async_track_origins(hass: HomeAssistant) -> None:
         return
     running = _Running()
     hass.data[_RUNNING] = running
+    if variables_cv is None:
+        _LOGGER.warning(
+            "Cannot tell which automation runs a sentence started (Home Assistant no longer "
+            "provides helpers.trace.variables_cv). Admin-only actions from automation runs "
+            "with no parent context are refused until McHarbor is updated"
+        )
 
     @callback
     def on_event(event: Event) -> None:
@@ -248,7 +275,7 @@ def warn_lost_origin(hass: HomeAssistant, origin: str) -> None:
     if running is not None and running.tracker.take_warning():
         _LOGGER.warning(
             "Refusing an admin-only action from an untraced automation: the memory of who "
-            "started automations was full and dropped a chain of a non-administrator (%s). "
-            "Untraced calls are refused until that chain would have expired, at most an hour",
+            "started automations was full and dropped an action of a non-administrator (%s). "
+            "Untraced calls are refused until an hour after the last dropped action",
             "a sentence" if origin == SENTENCE_ORIGIN else "a user",
         )
