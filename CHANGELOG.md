@@ -40,6 +40,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Backups are no longer polled while every Last backup and Failed backups entity of an environment is disabled. Polling resumes when one is enabled again.
 - The Last backup sensor has an `estimated` attribute. It is true only when McHarbor sent no completion time and the start time is shown instead.
 - Alert entities left in an environment where `alerts.view` is held only for that environment are now removed at the next reload.
+- Acknowledge, Approve, Deny and the phone Install button are refused when they come from an automation or script that a non-admin started, for example by triggering the automation or calling a script. Before, a call with no user always ran. Integration code follows the context chain of service calls (kept in memory, at most 1024 entries for one hour). An automation that no user started, or whose chain is unknown, still runs.
 - The Voice assistants and AI option text now says that Hide controls and Hide everything also hide the entities from the Home Assistant UI and auto-generated dashboards.
 
 ### Security

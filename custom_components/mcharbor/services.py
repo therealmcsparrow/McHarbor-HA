@@ -51,6 +51,7 @@ from .const import (
     IDENTITY_PHONE_MAP,
 )
 from .features import can_act, feature_state, scoped_permissions, supports_on_behalf
+from .origin import origin_user_id
 from .phones import async_phones
 
 if TYPE_CHECKING:
@@ -218,14 +219,28 @@ async def _check_caller(
 ) -> str | None:
     """The calling user's name; raises Unauthorized if `verb` needs an admin they are not.
 
-    A call without a user (an automation or a script) is allowed, as for any HA action.
+    This is the one gate of the admin-only verbs, for services and phone buttons, in every
+    identity mode. Who counts as the caller:
+
+    - a call with a user: that user;
+    - a call without a user (an automation or script) that traces back, through the
+      `parent_id` of its context, to a user: that user, so a non-admin cannot run an
+      administrator's automation by triggering it;
+    - a call without a user whose chain cannot be traced: allowed, as for any HA action.
+      This is the line because unknown is not proof of a non-admin: a time or state trigger
+      has no user at all, and refusing those would end every automation that approves.
     """
     user = await hass.auth.async_get_user(context.user_id) if context.user_id else None
-    if verb in _ADMIN_VERBS and context.user_id is not None:
-        if user is None or not user.is_admin or not user.is_active:
-            raise Unauthorized(
-                context=context, user_id=context.user_id, config_entry_id=target.entry_id
-            )
+    if verb in _ADMIN_VERBS:
+        asker_id = context.user_id or origin_user_id(hass, context)
+        if asker_id is not None:
+            asker = user
+            if asker_id != context.user_id:
+                asker = await hass.auth.async_get_user(asker_id)
+            if asker is None or not asker.is_admin or not asker.is_active:
+                raise Unauthorized(
+                    context=context, user_id=asker_id, config_entry_id=target.entry_id
+                )
     return user.name if user is not None else None
 
 

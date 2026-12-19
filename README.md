@@ -266,7 +266,7 @@ An automation or script has no Home Assistant user. Under `phone_map` and `on_be
 
 A tap on a phone button acts as the Home Assistant user who registered that phone.
 
-Container and stack actions run for any user Home Assistant lets call them. Acknowledge, Approve and Deny need a Home Assistant administrator, and so does the Install button on a phone notification. The update entity's own install (`update.install`) follows Home Assistant's normal rules for that action, not this one. The exception is a call with no user, which is how an automation or script runs. So a non-admin who can trigger an administrator's automation can run what that automation does. Do not write automations that approve. If you do, whoever can start them can approve.
+Container and stack actions run for any user Home Assistant lets call them. Acknowledge, Approve and Deny need a Home Assistant administrator, and so does the Install button on a phone notification. The update entity's own install (`update.install`) follows Home Assistant's normal rules for that action, not this one. The exception is a call with no user, which is how an automation or script runs. If a non-admin started it, for example by triggering the automation, calling a script that triggers it, or changing something it watches through a service call, the call is refused in every identity mode, with the same error as for a non-admin. If an administrator started it, it runs. If nobody started it (a time, state or other trigger that no user caused) or the chain cannot be traced, for example because it is more than an hour old, it still runs, and the note says `automation`. An unknown origin is not proof of a non-admin, so those are not refused. Do not write automations that approve. If you do, whoever can start them can approve, and so can anyone who can cause their trigger without a Home Assistant service call.
 
 Every action and every phone button fires a `mcharbor_action` event on the event bus. It tells you what ran and who ran it.
 
@@ -689,7 +689,7 @@ Finally, open McHarbor and revoke the **Home Assistant** API key. Deleting the i
 - Leave `account.self.manage` off unless you need to run approved actions from Home Assistant.
 - Approve works only with a service-account key. Give that account a role with only the permissions you need. See [Service account setup](#service-account-setup).
 - Phone buttons are single-use, tied to the phone and its user, and shown only on administrators' phones. See [Phone notifications](#phone-notifications).
-- Do not write automations that approve. Anyone who can start one can approve. See [Who can run what](#who-can-run-what).
+- Do not write automations that approve. A non-admin who starts one through a service call is refused, but automations that nobody started still run, and so does anything started by an administrator. See [Who can run what](#who-can-run-what).
 - The key is stored in the Home Assistant config entry. It is kept out of logs, diagnostics and error messages.
 - Requests carry the header `User-Agent: HomeAssistant-McHarbor/<version>`.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
