@@ -28,6 +28,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - New data is polled while its feature is on: maintenance state every 60 seconds, maintenance windows every 15 minutes, container health every 15 minutes, backups every 10 minutes, approvals every 30 seconds.
 - The README no longer says the integration cannot acknowledge alerts or ships no blueprints.
 
+### Fixed
+
+- An approval that is decided while Home Assistant reloads still fires its outcome on the Approvals event entity, because the open requests are now stored.
+- When the Approvals feed gives up on a request after repeated failed lookups, the phone buttons of that request stop working at once instead of at their expiry.
+- A phone button tap with an unknown or forged token no longer fires a `mcharbor_action` "denied" event with no entry; it is only logged at debug level. A known button that is refused (wrong phone, expired, not an administrator) still fires it.
+- The message for an approval McHarbor refuses without naming a permission now says what to check: the McHarbor API key, or the McHarbor user mapped to your Home Assistant user, needs the approver permission for that request.
+- The Container stopped blueprint skips stack entities that the entity picker also lists.
+
 ### Security
 
 - Phone buttons work once, are tied to the phone's user and notification, and are shown only on administrators' phones. They expire after at most 24 hours and stop working after Home Assistant restarts.

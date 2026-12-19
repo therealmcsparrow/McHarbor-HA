@@ -251,7 +251,7 @@
       "message": "Someone else already decided that approval."
     },
     "decide_denied": {
-      "message": "McHarbor refused the decision. The API key, or the McHarbor user the phone maps to, may lack the permission to decide this request."
+      "message": "McHarbor refused the decision and did not say which permission is missing. Check that the McHarbor API key, or the McHarbor user mapped to your Home Assistant user (the one the phone maps to), has the approver permission to decide this request."
     },
     "identity_unmapped": {
       "message": "Your Home Assistant user has no phone that is mapped to a McHarbor user. Map it in the integration options."

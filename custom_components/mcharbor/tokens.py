@@ -95,12 +95,21 @@ class ActionTokens:
         The token is removed first, so a caller that refuses afterwards (wrong tag, wrong
         user, state changed) has still spent it.
         """
+        binding, expired = self.take(token, now)
+        return None if expired else binding
+
+    def take(self, token: str, now: datetime) -> tuple[Binding | None, bool]:
+        """Like `consume`, but a token that had run out is still told apart from an unknown one.
+
+        Returns (binding, expired). The binding is None only for an unknown or used token.
+        The token is spent either way.
+        """
         if not isinstance(token, str):
-            return None
+            return None, False
         binding = self._bindings.pop(token, None)
-        if binding is None or now >= binding.expires_at:
-            return None
-        return binding
+        if binding is None:
+            return None, False
+        return binding, now >= binding.expires_at
 
     def prune(self, now: datetime) -> None:
         """Drop the tokens that have expired."""

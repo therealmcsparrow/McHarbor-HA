@@ -393,6 +393,37 @@ async def test_alerts_on_phone_resolved_follows_severity_filter(
     assert Template(template, hass).async_render(variables) is expected
 
 
+@pytest.mark.parametrize(("model", "expected"), [("Container", True), ("Stack", False)])
+async def test_container_stopped_skips_stack_switches(hass, model, expected):
+    """The entity selector also lists stack switches; the device model tells them apart."""
+    from types import SimpleNamespace
+
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.helpers.template import Template
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    doc = _load(BLUEPRINTS / "container_stopped.yaml")
+    condition = next(c for c in doc["conditions"] if c.get("alias") == "A container, not a stack")
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, "thing")}, model=model
+    )
+    switch = er.async_get(hass).async_get_or_create(
+        "switch", DOMAIN, "thing_running", config_entry=entry, device_id=device.id
+    )
+    trigger = SimpleNamespace(entity_id=switch.entity_id)
+    rendered = Template(condition["value_template"], hass).async_render({"trigger": trigger})
+    assert rendered is expected
+
+
+def test_the_device_models_the_blueprint_relies_on_exist():
+    text = (ROOT / "custom_components" / DOMAIN / "entity.py").read_text(encoding="utf-8")
+    assert 'model="Stack"' in text
+    assert 'model="Container"' in text
+
+
 # ---- the README ---------------------------------------------------------------------------
 
 

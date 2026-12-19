@@ -17,7 +17,7 @@ from custom_components.mcharbor.api.errors import (
 )
 from custom_components.mcharbor.api.models import AlertEvent, Approval, ApprovalHold
 from custom_components.mcharbor.const import CONF_FEATURES, EVENT_ALERT, EVENT_APPROVAL
-from tests._setup import NARROW, make_client, make_entry, result, setup
+from tests._setup import NARROW, make_client, make_entry, patched, result, setup
 
 ALERTS = replace(NARROW, permissions=NARROW.permissions | {"alerts.view"})
 ACKER = replace(ALERTS, permissions=ALERTS.permissions | {"alerts.acknowledge"})
@@ -244,6 +244,69 @@ async def test_executing_alone_fires_nothing(hass):
     await _poll(hass, entry, client, [], left=approval("executing"))
     assert "executing" not in seen
     assert seen == ["requested", "approved"]
+
+
+async def test_executing_after_pending_fires_approved(hass):
+    """`executing` is only reachable after approval, so it announces `approved` (once)."""
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("executing"))
+    assert seen == ["requested", "approved"]
+    await _poll(hass, entry, client, [], left=approval("executing"))
+    assert seen == ["requested", "approved"]
+
+
+def _feed_key(entry) -> str:
+    return f"mcharbor_approvals_feed_{entry.entry_id}"
+
+
+async def test_outcome_after_a_reload_still_fires(hass, hass_storage):
+    entry, client = await _setup_approvals(hass)
+    await _poll(hass, entry, client, [approval()])
+    assert hass.states.get(APPROVALS).attributes["event_type"] == "requested"
+    assert "ap1" in hass_storage[_feed_key(entry)]["data"]["open"]
+
+    # It is decided while Home Assistant reloads: the new feed has never seen it pending.
+    client.get_approvals.return_value = []
+    client.get_approval.return_value = approval("approved")
+    with patched(client, validation=result(perms=APPROVER)):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(APPROVALS).attributes["event_type"] == "approved"
+    assert hass.states.get(APPROVALS).attributes["approval"] == "ap1"
+
+
+async def test_a_finished_request_leaves_the_store(hass, hass_storage):
+    entry, client = await _setup_approvals(hass)
+    await _poll(hass, entry, client, [approval()])
+    await _poll(hass, entry, client, [], left=approval("denied"))
+    assert hass_storage[_feed_key(entry)]["data"]["open"] == {}
+
+
+async def test_removing_the_entry_deletes_the_feed_store(hass, hass_storage):
+    entry, client = await _setup_approvals(hass)
+    await _poll(hass, entry, client, [approval()])
+    assert _feed_key(entry) in hass_storage
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _feed_key(entry) not in hass_storage
+
+
+async def test_giving_up_tells_listeners_and_fires_no_transition(hass):
+    entry, client = await _setup_approvals(hass)
+    seen = _record(entry)
+    gave_up: list[str] = []
+    feed = entry.runtime_data.approvals_feed
+    feed.async_add_gave_up_listener(gave_up.append)
+    await _poll(hass, entry, client, [approval()])
+    client.get_approval.side_effect = McHarborConnectionError("down")
+    for _ in range(4):
+        await _poll(hass, entry, client, [])
+    assert gave_up == []
+    await _poll(hass, entry, client, [])
+    assert gave_up == ["ap1"]
+    assert seen == ["requested"]  # no outcome word fits an unknown outcome
 
 
 async def test_pending_to_executed_fires_approved_first(hass):

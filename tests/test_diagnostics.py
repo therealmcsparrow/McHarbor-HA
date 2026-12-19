@@ -407,7 +407,10 @@ async def test_stream_never_connected_logs_nothing_above_debug(hass, caplog):
     with caplog.at_level(logging.DEBUG, logger=LIVE_LOGGER):
         h.listener.start()
         await h.settle(100)
-    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
+    # Only the integration's own loggers count: asyncio's slow-callback warnings
+    # ("Executing ... took ...") appear under load and say nothing about the integration.
+    own = [r for r in caplog.records if r.name.startswith("custom_components.mcharbor")]
+    assert [r for r in own if r.levelno >= logging.INFO] == []
     await h.listener.stop()
 
 

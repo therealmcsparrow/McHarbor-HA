@@ -296,7 +296,7 @@ async def test_forged_unknown_token_noop(hass, hass_admin_user):
         await env.tap(action, hass_admin_user, tag)
     env.client.decide_approval.assert_not_awaited()
     assert len(env.calls) == sent  # silent: no notification is changed
-    assert [e.data["result"] for e in events] == ["denied"] * 4
+    assert events == []  # an unknown token logs at debug level only: no audit event
     # The forged taps spent nothing: the real button still works, once.
     await env.tap(approve, hass_admin_user, tag)
     env.client.decide_approval.assert_awaited_once()
@@ -320,7 +320,7 @@ async def test_double_tap_runs_once(hass, hass_admin_user):
     await env.tap(approve, hass_admin_user, tag)
     await env.tap(approve, hass_admin_user, tag)
     assert env.client.decide_approval.await_count == 1
-    assert [e.data["result"] for e in events] == ["done", "denied"]
+    assert [e.data["result"] for e in events] == ["done"]  # the second tap is an unknown token
 
 
 async def test_two_taps_at_the_same_moment_run_once(hass, hass_admin_user):
@@ -378,7 +378,9 @@ async def test_expired_noop(hass, hass_admin_user, freezer):
     events = _audit(hass)
     await env.tap(buttons["Approve"]["action"], hass_admin_user, tag)
     env.client.decide_approval.assert_not_awaited()
+    # A known token that ran out keeps its audit event, with the entry it belongs to.
     assert [e.data["result"] for e in events] == ["denied"]
+    assert events[0].data["entry_id"] == env.entry.entry_id
 
 
 async def _demote(hass, user):
@@ -769,7 +771,27 @@ async def test_tokens_end_when_the_request_is_decided_elsewhere(hass, hass_admin
     events = _audit(hass)
     await env.tap(approve, hass_admin_user, tag)
     env.client.decide_approval.assert_not_awaited()
-    assert [e.data["result"] for e in events] == ["denied"]  # an unknown token now
+    assert events == []  # an unknown token now: debug log only
+
+
+async def test_tokens_end_when_the_feed_gives_up_on_a_request(hass, hass_admin_user):
+    env = await _env(hass, hass_admin_user)
+    approve, _deny, tag = await _approve_token(env)
+    assert len(env.entry.runtime_data.notify.tokens) == 2
+    env.client.get_approvals.return_value = []
+    env.client.get_approval.side_effect = McHarborConnectionError("down")
+    feed = env.entry.runtime_data.approvals_feed
+    sent = len(env.calls)
+    for _ in range(4):
+        await feed.async_refresh()
+    assert len(env.entry.runtime_data.notify.tokens) == 2  # still being retried
+    await feed.async_refresh()  # the fifth failed lookup: given up
+    await hass.async_block_till_done()
+    assert len(env.entry.runtime_data.notify.tokens) == 0
+    assert len(env.calls) == sent  # no outcome word fits: nothing is sent
+    env.client.get_approval.side_effect = None
+    await env.tap(approve, hass_admin_user, tag)
+    env.client.decide_approval.assert_not_awaited()
 
 
 async def test_tokens_end_when_the_alert_resolves(hass, hass_admin_user):

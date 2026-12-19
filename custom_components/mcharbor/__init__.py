@@ -21,7 +21,7 @@ from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker, async_remove_approval_store
-from .approvals_feed import ApprovalsCoordinator
+from .approvals_feed import ApprovalsCoordinator, async_remove_feed_store
 from .backups import BackupsCoordinator
 from .cleanup import (
     GoneDeviceRemover,
@@ -321,6 +321,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
     entry.runtime_data = data
 
     try:
+        if data.approvals_feed is not None:
+            await data.approvals_feed.async_load()  # before the first poll
         if data.alerts is not None:
             # Polling only runs while something listens; events and notifications must
             # not depend on the optional sensor being enabled. Dropped on shutdown.
@@ -466,4 +468,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) ->
     _delete_issues(hass, entry)
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, ISSUE_KEY_PERMISSION_UNUSED))
     await async_remove_approval_store(hass, entry)
+    await async_remove_feed_store(hass, entry)
     await async_remove_gone_store(hass, entry.entry_id)

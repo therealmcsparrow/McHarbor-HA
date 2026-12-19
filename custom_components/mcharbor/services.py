@@ -26,7 +26,14 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers import entity_registry as er
 
-from .actions import PERM_CONTAINERS, PERM_STACKS, action_failed, named_permission, run_action
+from .actions import (
+    PERM_CONTAINERS,
+    PERM_STACKS,
+    action_failed,
+    install_update,
+    named_permission,
+    run_action,
+)
 from .api.errors import McHarborApiError, McHarborError, McHarborPermissionError
 from .audit import clean_text, fire_action_event
 from .const import (
@@ -79,7 +86,6 @@ _KINDS_OF_VERB = {
     VERB_INSTALL: (KIND_CONTAINER, KIND_STACK),
 }
 _ADMIN_VERBS = frozenset({VERB_ACK, VERB_APPROVE, VERB_DENY, VERB_INSTALL})
-MANAGED_STACK = "managed"  # the only stacks McHarbor can update
 
 # Refusals by policy or by McHarbor's rules; the audit calls them "denied".
 _DENIED_KEYS = frozenset(
@@ -469,44 +475,15 @@ async def _install(hass: HomeAssistant, target: _Target, entity_id: str, audit: 
     if state is None or state.state != "on":
         raise _refuse("update_unavailable")
     coordinator = target.data.environments[target.env_id or ""]
-    snapshot = coordinator.data
-    name = target.name or ""
-    client = target.data.client
-    env_id = coordinator.env_id
-    if target.kind == KIND_CONTAINER:
-        container = snapshot.containers.get(name) if snapshot is not None else None
-        if container is None or container.protected:
-            raise action_failed()
-        container_id = container.id  # read now: a recreated container has a new id
-        done = await run_action(
-            coordinator.hass,
-            target.data,
-            coordinator,
-            label=f"update container {name}",
-            entity_id=entity_id,
-            call=lambda: client.recreate_container(env_id, container_id),
-            permission=PERM_CONTAINERS,
-            refresh_stacks=container.stack_name is not None,
-        )
-    else:
-        stack = snapshot.stacks.get(name) if snapshot is not None else None
-        if stack is None or stack.protected or stack.type != MANAGED_STACK:
-            raise action_failed()
-        done = await run_action(
-            coordinator.hass,
-            target.data,
-            coordinator,
-            label=f"update stack {name}",
-            entity_id=entity_id,
-            call=lambda: client.stack_action(env_id, name, "update"),
-            permission=PERM_STACKS,
-        )
-    if not done:
-        return ACTION_RESULT_HELD
-    updates = target.data.updates.get(env_id)
-    if updates is not None:
-        await updates.async_refresh()  # shows the result as soon as the install ends
-    return ACTION_RESULT_DONE
+    done = await install_update(
+        target.data,
+        coordinator,
+        target.data.updates.get(coordinator.env_id),
+        kind="container" if target.kind == KIND_CONTAINER else "stack",
+        name=target.name or "",
+        entity_id=entity_id,
+    )
+    return ACTION_RESULT_DONE if done else ACTION_RESULT_HELD
 
 
 async def _dispatch(
