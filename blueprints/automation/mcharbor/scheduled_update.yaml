@@ -1,9 +1,9 @@
 blueprint:
-  name: McHarbor - install an update only after I say yes
+  name: McHarbor - install an update at a chosen time when a toggle is on
   description: >-
     Tells you when an update is available and installs it later, at a time you choose, but
-    only if you switched a helper on first. The helper is the "yes". It switches itself off
-    after the install time.
+    only if a helper toggle is on. The toggle is the "yes". It switches itself off after the
+    install time.
 
 
     This blueprint sends a plain message with no buttons. If you turned on the phone
@@ -15,7 +15,7 @@ blueprint:
     Create the helper under Settings, Devices and services, Helpers, Toggle. Installing
     needs the "stack_control" or "container_control" feature in the McHarbor options.
   domain: automation
-  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/ask_before_update.yaml
+  source_url: https://raw.githubusercontent.com/therealmcsparrow/McHarbor-HA/main/blueprints/automation/mcharbor/scheduled_update.yaml
   homeassistant:
     min_version: 2026.10.0
   input:

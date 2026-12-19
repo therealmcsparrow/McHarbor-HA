@@ -31,9 +31,9 @@ SERVICES = ROOT / "custom_components" / DOMAIN / "services.yaml"
 
 EXPECTED = {
     "container_stopped.yaml",
-    "ask_before_update.yaml",
+    "scheduled_update.yaml",
     "alerts_on_phone.yaml",
-    "approve_from_phone.yaml",
+    "approval_heads_up.yaml",
     "presence_stack.yaml",
     "notify_before_maintenance.yaml",
 }

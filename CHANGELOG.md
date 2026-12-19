@@ -18,7 +18,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - The option **Who McHarbor records as approver**: `basic` (default), `phone_map` and `on_behalf`. See the README for the limits of each.
 - Phone notifications for alerts (Acknowledge), updates (Install) and approvals (Approve, Deny), with an option to require the phone to be unlocked for Approve and Install. Not available on Android below 12.
 - The option **Voice assistants and AI**: Follow Home Assistant (default), Hide controls, Hide everything. It affects only entities created after the change, and also hides them from the Home Assistant UI and auto-generated dashboards.
-- Six blueprints: container stopped, ask before update, alerts on phone, approve from phone, presence stack and notify before maintenance. The README has an import link for each.
+- Six blueprints: container stopped, scheduled update, alerts on phone, approval heads-up, presence stack and notify before maintenance. The README has an import link for each.
 - A repair issue when the API key holds a permission that no switched-on feature uses.
 - README sections for features and permissions, service account setup, identity, phone notifications, Assist and polling.
 
