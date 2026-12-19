@@ -57,7 +57,7 @@ from .const import (
 )
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
-from .features import feature_state, scoped_permissions, unused_permissions
+from .features import FeatureState, feature_state, scoped_permissions, unused_permissions
 from .insights import HealthCoordinator
 from .live import EventListener
 from .maintenance import MaintenanceCoordinator
@@ -316,6 +316,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         data.approvals_feed = ApprovalsCoordinator(
             hass, client, entry, {e: i.name or e for e, i in data.environment_info.items()}
         )
+    elif feature_state("approvals", result.permissions, entry.options).state is (
+        FeatureState.OFF_BY_USER
+    ):
+        # Turned off by the user: forget the open requests, so that turning it on again
+        # starts fresh. A reload with the feature on keeps them.
+        await async_remove_feed_store(hass, entry)
     _create_feature_coordinators(hass, entry, data, result.permissions)
     data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data

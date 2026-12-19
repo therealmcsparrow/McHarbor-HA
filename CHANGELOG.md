@@ -30,7 +30,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Fixed
 
-- An approval that is decided while Home Assistant reloads still fires its outcome on the Approvals event entity, because the open requests are now stored.
+- An approval that is decided while Home Assistant reloads still fires its outcome on the Approvals event entity, because the open requests are now stored. Turning Approvals off forgets the open requests, so turning it on again starts fresh and nothing fires, on the entity or on phones, for requests decided in between.
 - When the Approvals feed gives up on a request after repeated failed lookups, the phone buttons of that request stop working at once instead of at their expiry.
 - A phone button tap with an unknown or forged token no longer fires a `mcharbor_action` "denied" event with no entry; it is only logged at debug level. A known button that is refused (wrong phone, expired, not an administrator) still fires it.
 - The message for an approval McHarbor refuses without naming a permission now says what to check: the McHarbor API key, or the McHarbor user mapped to your Home Assistant user, needs the approver permission for that request.

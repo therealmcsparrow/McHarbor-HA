@@ -277,6 +277,36 @@ async def test_outcome_after_a_reload_still_fires(hass, hass_storage):
     assert hass.states.get(APPROVALS).attributes["approval"] == "ap1"
 
 
+async def test_turning_approvals_off_forgets_open_requests(hass, hass_storage):
+    entry, client = await _setup_approvals(hass)
+    await _poll(hass, entry, client, [approval()])
+    assert "ap1" in hass_storage[_feed_key(entry)]["data"]["open"]
+
+    async def reload_with(approvals: bool):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_FEATURES: {"approvals": approvals}}
+        )
+        with patched(client, validation=result(perms=APPROVER)):
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+    # Turned off; the request is decided while it is off.
+    client.get_approvals.return_value = []
+    await reload_with(False)
+    assert entry.runtime_data.approvals_feed is None
+    assert hass_storage.get(_feed_key(entry), {}).get("data", {}).get("open", {}) == {}
+
+    # Turned on again: nothing is looked up, nothing fires.
+    client.get_approval.return_value = approval("approved")
+    client.get_approval.reset_mock()
+    await reload_with(True)
+    seen = _record(entry)
+    await _poll(hass, entry, client, [])
+    assert seen == []
+    client.get_approval.assert_not_awaited()
+    assert entry.runtime_data.approvals_feed.pending == {}
+
+
 async def test_a_finished_request_leaves_the_store(hass, hass_storage):
     entry, client = await _setup_approvals(hass)
     await _poll(hass, entry, client, [approval()])
