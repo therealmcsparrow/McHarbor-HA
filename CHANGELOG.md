@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
+- The narrow `approvals.run` permission (McHarbor 2026.12.03 or later) lets a key run approved actions without `account.self.manage`, which still works on older McHarbor. The key-scope list grows from 14 to 15 permissions.
 - Options in three steps: what to follow (environments, stacks, containers, labels, with a count of devices and entities), which features to use (with the status of each), and behaviour.
 - Container Health and Uptime sensors (`containers.view`).
 - Backup sensors: Last backup per container and Failed backups per environment (`backups.view`).
@@ -40,6 +41,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - Backups are no longer polled while every Last backup and Failed backups entity of an environment is disabled. Polling resumes when one is enabled again.
 - The Last backup sensor has an `estimated` attribute. It is true only when McHarbor sent no completion time and the start time is shown instead.
 - Alert entities left in an environment where `alerts.view` is held only for that environment are now removed at the next reload.
+- Acknowledge, Approve, Deny and the phone Install button are refused when they come from an automation or script that a non-admin started, for example by triggering the automation or calling a script. Before, a call with no user always ran. Integration code follows the context chain of events (kept in memory from the start of Home Assistant, across reloads, at most 4096 entries for one hour). Events count, so an automation that an event trigger starts from a non-admin's phone is refused. An automation started by an Assist sentence is refused too, because the speaker is not known. Plain service calls are dropped from the memory before chains. When the memory drops any action of a non-admin or of a sentence before it has expired, calls that cannot be traced are refused until an hour after the last dropped action, and the refusal renews while drops continue. So in a home with more than 4096 user actions inside an hour, of which some are a non-admin's or a sentence's, automation approvals that cannot be traced are refused. If Home Assistant no longer provides the helper that tells a sentence run from other runs, the integration still loads, logs one warning, and refuses every automation run that has no parent context, including runs from a time trigger. An automation that no user started, or whose chain is unknown, still runs. The `mcharbor_action` event has a new field `origin_user_id`, set only on Acknowledge, Approve, Deny and Install.
 - The Voice assistants and AI option text now says that Hide controls and Hide everything also hide the entities from the Home Assistant UI and auto-generated dashboards.
 
 ### Security

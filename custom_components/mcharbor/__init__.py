@@ -62,6 +62,7 @@ from .insights import HealthCoordinator
 from .live import EventListener
 from .maintenance import MaintenanceCoordinator
 from .notify_actions import NotifyActions, async_setup_listener
+from .origin import async_track_origins
 from .policy import ALLOWED_PERMISSIONS, Verdict
 from .services import async_register_services
 
@@ -237,6 +238,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the actions once; they work on whichever entry the target entity belongs to."""
     async_register_services(hass)
     async_setup_listener(hass)
+    # Remember who started automations and scripts, for the admin-only actions. Kept for
+    # the life of Home Assistant, so a chain that starts before an entry loads, while its
+    # setup retries or across an options reload is still known.
+    async_track_origins(hass)
     return True
 
 
@@ -264,7 +269,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         raise ConfigEntryError("API key is too broad for this install")
     _apply_verdict(hass, entry, result)
     _apply_unused_permissions(hass, entry, result.permissions)
-
     session = async_get_clientsession(hass, verify_ssl=verify_ssl)
     client = McHarborClient(session, url, api_key, verify_ssl=verify_ssl, user_agent=USER_AGENT)
 

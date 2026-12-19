@@ -90,7 +90,9 @@ FEATURES: tuple[Feature, ...] = (
         write=_s("containers.manage"),
         write_optional=True,
     ),
-    Feature("follow_through", write=_s("account.self.manage")),
+    # Running an approved action: the narrow `approvals.run` (McHarbor 2026.12.03 and later)
+    # or the older, broader `account.self.manage`; holding one of them is enough.
+    Feature("follow_through", read=_s("approvals.run", "account.self.manage"), read_any=True),
     Feature("health", read=_s("containers.view")),
     Feature("backups", read=_s("backups.view")),
     Feature("maintenance", read=_s("environments.view")),
@@ -133,6 +135,12 @@ def allowed_permissions() -> frozenset[str]:
 def supports_on_behalf(perms: Permissions) -> bool:
     """True if McHarbor announces that it can decide an approval on behalf of a user."""
     return CAPABILITY_ON_BEHALF in perms.features
+
+
+def holds_follow_through(perms: Permissions) -> bool:
+    """True if the key may run an approved action: it holds any permission the
+    `follow_through` row accepts (global scope, as the execute call needs)."""
+    return any(perms.has(p) for p in _BY_KEY["follow_through"].read)
 
 
 def _held(perms: Permissions, perm: str) -> bool:
