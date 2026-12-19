@@ -10,7 +10,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import McHarborConfigEntry
-from .actions import ContainerControl, StackControl, action_failed
+from .actions import MANAGED_STACK, ContainerControl, StackControl, install_update
 from .api.models import Container, ServiceUpdate, UpdateInfo
 from .coordinator import EnvironmentCoordinator, UpdateCoordinator
 from .entity import track_new_objects
@@ -18,7 +18,6 @@ from .features import entity_features, scoped_permissions
 
 PARALLEL_UPDATES = 0
 
-MANAGED_STACK = "managed"
 _MAX_ERROR_LEN = 200
 _DIGEST_LEN = 12
 # Stacks have no digests; these fixed values only tell "current" from "update available".
@@ -290,12 +289,15 @@ class StackUpdate(_CheckedUpdate, StackControl, UpdateEntity):
         return summary
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
-        stack = self._stack
-        if stack is None or stack.protected or stack.type != MANAGED_STACK:
-            raise action_failed()
-        if await self._run("update", "Update"):
-            # Checked now, so the entity shows the result as soon as the install ends.
-            await self._updates.async_refresh()
+        await install_update(
+            self.coordinator.config_entry.runtime_data,
+            self.coordinator,
+            self._updates,
+            kind="stack",
+            name=self._stack_name,
+            entity_id=self.entity_id,
+            verb="Update",
+        )
 
 
 class ContainerUpdate(_CheckedUpdate, ContainerControl, UpdateEntity):
@@ -328,7 +330,13 @@ class ContainerUpdate(_CheckedUpdate, ContainerControl, UpdateEntity):
         )
 
     async def async_install(self, version: str | None, backup: bool, **kwargs: Any) -> None:
-        # The container Id changes on recreate, so _run reads the current one.
-        if await self._run("recreate", "Update"):
-            # Checked now, so the entity shows the result as soon as the install ends.
-            await self._updates.async_refresh()
+        # The container Id changes on recreate, so the helper reads the current one.
+        await install_update(
+            self.coordinator.config_entry.runtime_data,
+            self.coordinator,
+            self._updates,
+            kind="container",
+            name=self._container_name,
+            entity_id=self.entity_id,
+            verb="Update",
+        )

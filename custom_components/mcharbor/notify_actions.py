@@ -23,6 +23,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .actions import MANAGED_STACK
 from .api.models import Approval
 from .approvals_feed import REQUESTED
 from .audit import clean_text, fire_action_event
@@ -45,7 +46,6 @@ from .const import (
 from .features import can_act, feature_state, scoped_permissions, supports_on_behalf
 from .phones import Phone, async_phones
 from .services import (
-    MANAGED_STACK,
     VERB_ACK,
     VERB_APPROVE,
     VERB_DENY,
@@ -153,6 +153,7 @@ class NotifyActions:
             self._unsubs.append(data.alerts.async_add_transition_listener(self._on_alert))
         if self._on("notify_approvals") and data.approvals_feed is not None:
             self._unsubs.append(data.approvals_feed.async_add_transition_listener(self._on_approval))
+            self._unsubs.append(data.approvals_feed.async_add_gave_up_listener(self._on_gave_up))
         if self._on("notify_updates"):
             for env_id, coordinator in data.updates.items():
                 self._seen_updates[env_id] = set()
@@ -398,6 +399,11 @@ class NotifyActions:
             self.tokens.revoke(_tag("approval", approval.id))  # it left the open state
         self._later(self._announce_approval(approval, event_type), f"{DOMAIN}_notify_approval")
 
+    @callback
+    def _on_gave_up(self, approval_id: str) -> None:
+        """The feed no longer follows this request: its buttons must not outlive that."""
+        self.tokens.revoke(_tag("approval", approval_id))
+
     def _approve_shown(self, approval: Approval, user_id: str, target: str) -> tuple[bool, bool]:
         """(approve, deny) buttons for this phone, judged as the tap will judge them."""
         perms = self._data.permissions
@@ -499,7 +505,9 @@ class NotifyActions:
             device=binding.device if binding is not None else None,
         )
 
-    async def tap(self, event: Event, word: str, binding: Binding) -> None:
+    async def tap(
+        self, event: Event, word: str, binding: Binding, *, expired: bool = False
+    ) -> None:
         """One button was tapped; `binding` is the token's, already spent."""
         hass = self._hass
         user_id = event.context.user_id
@@ -510,6 +518,8 @@ class NotifyActions:
             _LOGGER.debug("A notification button was refused (%s)", reason)
             self._audit(binding, word, ACTION_RESULT_DENIED, event, user_name)
 
+        if expired:
+            return refuse("the button has expired")
         if binding.verb != word or word not in _VERB_OF_WORD:
             return refuse("wrong action")
         tags = _tap_tags(event.data)
@@ -618,22 +628,15 @@ def async_setup_listener(hass: HomeAssistant) -> None:
             notify = getattr(entry.runtime_data, "notify", None)
             if notify is None:
                 continue
-            binding = notify.tokens.consume(token, now)  # first: the token is spent here
+            binding, expired = notify.tokens.take(token, now)  # first: spent here
             if binding is not None:
-                entry.async_create_task(hass, notify.tap(event, word, binding), f"{DOMAIN}_tap")
+                # A known token that ran out is refused in `tap`, with its audit event.
+                entry.async_create_task(
+                    hass, notify.tap(event, word, binding, expired=expired), f"{DOMAIN}_tap"
+                )
                 return
-        # Forged, used or expired: nothing changes, one audit event, no token anywhere.
+        # Forged, used or unknown: nothing changes and nothing is audited; a forged tap
+        # belongs to no entry. The word is not logged: it comes from the sender.
         _LOGGER.debug("A notification button was refused (unknown token)")
-        fire_action_event(
-            hass,
-            action=_VERB_OF_WORD.get(word, "unknown"),
-            source=ACTION_SOURCE_NOTIFICATION,
-            entry_id=None,
-            target="",
-            object=None,
-            result=ACTION_RESULT_DENIED,
-            user_id=event.context.user_id,
-            user_name=None,
-        )
 
     hass.bus.async_listen(EVENT_TAP, on_tap)

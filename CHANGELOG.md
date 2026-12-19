@@ -28,6 +28,20 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - New data is polled while its feature is on: maintenance state every 60 seconds, maintenance windows every 15 minutes, container health every 15 minutes, backups every 10 minutes, approvals every 30 seconds.
 - The README no longer says the integration cannot acknowledge alerts or ships no blueprints.
 
+### Fixed
+
+- An approval that is decided while Home Assistant reloads still fires its outcome on the Approvals event entity, because the open requests are now stored. Turning Approvals off forgets the open requests, so turning it on again starts fresh and nothing fires, on the entity or on phones, for requests decided in between.
+- When the Approvals feed gives up on a request after repeated failed lookups, the phone buttons of that request stop working at once instead of at their expiry.
+- A phone button tap with an unknown or forged token no longer fires a `mcharbor_action` "denied" event with no entry; it is only logged at debug level. A known button that is refused (wrong phone, expired, not an administrator) still fires it.
+- The message for an approval McHarbor refuses without naming a permission now says what to check: the McHarbor API key, or the McHarbor user mapped to your Home Assistant user, needs the approver permission for that request.
+- The Container stopped blueprint skips stack entities that the entity picker also lists.
+- The unused-permission repair no longer lists `approvals.decide` while Approvals is on with Approve off, because Deny still uses it.
+- A 403 or 404 on the maintenance windows of one environment now stops maintenance polling for that environment only. Its Maintenance sensor and calendar become unavailable and the other environments keep working.
+- Backups are no longer polled while every Last backup and Failed backups entity of an environment is disabled. Polling resumes when one is enabled again.
+- The Last backup sensor has an `estimated` attribute. It is true only when McHarbor sent no completion time and the start time is shown instead.
+- Alert entities left in an environment where `alerts.view` is held only for that environment are now removed at the next reload.
+- The Voice assistants and AI option text now says that Hide controls and Hide everything also hide the entities from the Home Assistant UI and auto-generated dashboards.
+
 ### Security
 
 - Phone buttons work once, are tied to the phone's user and notification, and are shown only on administrators' phones. They expire after at most 24 hours and stop working after Home Assistant restarts.

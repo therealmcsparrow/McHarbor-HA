@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
 from .api.client import McHarborClient
 from .api.errors import McHarborAuthError, McHarborError
@@ -43,10 +44,23 @@ _PAST_APPROVAL = frozenset({"executing", "executed"})
 # Consecutive failed lookups of one request before it is given up.
 _MAX_LOOKUP_FAILURES = 5
 
+_STORE_VERSION = 1
+# What `last` may be in the store; anything else is dropped on load.
+_STORED_LAST = frozenset({_PENDING, "approved"})
+
+
+def _feed_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, dict[str, str]]]:
+    return Store(hass, _STORE_VERSION, f"{DOMAIN}_approvals_feed_{entry_id}")
+
+
+async def async_remove_feed_store(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the stored open requests of a removed entry."""
+    await _feed_store(hass, entry.entry_id).async_remove()
+
 
 @dataclass
 class _Open:
-    approval: Approval
+    approval: Approval | None  # None for a request restored from the store
     last: str = _PENDING
     failures: int = 0
 
@@ -72,6 +86,41 @@ class ApprovalsCoordinator(FeatureCoordinator[dict[str, Approval]]):
         self._seeded = False
         # Not `_listeners`: the base class keeps its update listeners there.
         self._transition_listeners: list[Callable[[Approval, str], None]] = []
+        self._gave_up_listeners: list[Callable[[str], None]] = []
+        # The open requests, kept so that a reload does not lose an outcome. Ids only.
+        self._store = _feed_store(hass, entry.entry_id) if entry is not None else None
+        self._stored: dict[str, dict[str, str]] = {}
+
+    async def async_load(self) -> None:
+        """Take back the requests that were open before a reload. Call before the first poll."""
+        if self._store is None:
+            return
+        try:
+            stored = await self._store.async_load()
+        except Exception as err:  # noqa: BLE001 - a broken store must not stop the feed
+            _LOGGER.warning("Reading the stored approval requests failed (%s)", type(err).__name__)
+            return
+        rows = stored.get("open") if isinstance(stored, dict) else None
+        if not isinstance(rows, dict):
+            return
+        for approval_id, row in rows.items():
+            last = row.get("last") if isinstance(row, dict) else None
+            if isinstance(approval_id, str) and approval_id and last in _STORED_LAST:
+                self._open[approval_id] = _Open(None, last)
+        self._stored = self._snapshot()
+
+    def _snapshot(self) -> dict[str, dict[str, str]]:
+        return {i: {"last": o.last} for i, o in self._open.items()}
+
+    async def _save(self) -> None:
+        snapshot = self._snapshot()
+        if self._store is None or snapshot == self._stored:
+            return
+        self._stored = snapshot
+        try:
+            await self._store.async_save({"open": snapshot})
+        except Exception as err:  # noqa: BLE001 - polling goes on without the store
+            _LOGGER.warning("Storing the open approval requests failed (%s)", type(err).__name__)
 
     @property
     def pending(self) -> dict[str, Approval]:
@@ -97,10 +146,31 @@ class ApprovalsCoordinator(FeatureCoordinator[dict[str, Approval]]):
 
         return remove
 
+    def async_add_gave_up_listener(self, listener: Callable[[str], None]) -> Callable[[], None]:
+        """Call `listener(approval_id)` when the feed stops asking about a request.
+
+        That happens after repeated failed lookups; no outcome is known, so no transition
+        is fired. Returns the function that removes the listener.
+        """
+        self._gave_up_listeners.append(listener)
+
+        def remove() -> None:
+            if listener in self._gave_up_listeners:
+                self._gave_up_listeners.remove(listener)
+
+        return remove
+
     async def _fetch(self) -> dict[str, Approval]:
+        try:
+            return await self._poll()
+        finally:
+            await self._save()
+
+    async def _poll(self) -> dict[str, Approval]:
         rows = await self.client.get_approvals(_PENDING)
         pending = {a.id: a for a in rows if a.id}
         announce: list[tuple[Approval, str]] = []
+        gave_up: list[str] = []
 
         for approval_id, approval in pending.items():
             known = self._open.get(approval_id)
@@ -122,6 +192,7 @@ class ApprovalsCoordinator(FeatureCoordinator[dict[str, Approval]]):
                 item.failures += 1
                 if item.failures >= _MAX_LOOKUP_FAILURES:
                     del self._open[approval_id]
+                    gave_up.append(approval_id)
                     _LOGGER.warning(
                         "Giving up on an approval request after %d failed lookups (%s)",
                         item.failures,
@@ -146,6 +217,12 @@ class ApprovalsCoordinator(FeatureCoordinator[dict[str, Approval]]):
                 del self._open[approval_id]
 
         self._seeded = True
+        for approval_id in gave_up:
+            for give_up_listener in list(self._gave_up_listeners):
+                try:
+                    give_up_listener(approval_id)
+                except Exception:  # noqa: BLE001 - one listener must not stop the others
+                    _LOGGER.exception("An approval listener failed")
         for approval, event_type in announce:
             self._announce(approval, event_type)
         return pending

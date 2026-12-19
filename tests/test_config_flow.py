@@ -712,6 +712,8 @@ async def test_reauth_updates_key(hass, mock_client):
     assert result["reason"] == "reauth_successful"
     assert entry.data[CONF_API_KEY] == "mch_NEWKEY"
     assert entry.data[CONF_URL] == "https://mch.lan"
+    # The reload that reauth starts must end before teardown (no lingering store timer).
+    await hass.async_block_till_done()
 
 
 async def test_reauth_bad_key_shows_error(hass, mock_client):
@@ -754,6 +756,8 @@ async def test_reconfigure_changes_url(hass, mock_client):
     assert entry.data[CONF_URL] == "https://new.lan:8443"
     assert entry.data[CONF_VERIFY_SSL] is False
     assert entry.data[CONF_API_KEY] == SECRET
+    # The reload that reconfigure starts must end before teardown (no lingering store timer).
+    await hass.async_block_till_done()
 
 
 async def test_reconfigure_other_instance_aborts(hass, mock_client):

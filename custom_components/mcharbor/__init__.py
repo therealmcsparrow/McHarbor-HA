@@ -21,7 +21,7 @@ from .alerts import AlertsCoordinator
 from .api.client import McHarborClient
 from .api.models import Environment, Permissions
 from .approvals import ApprovalTracker, async_remove_approval_store
-from .approvals_feed import ApprovalsCoordinator
+from .approvals_feed import ApprovalsCoordinator, async_remove_feed_store
 from .backups import BackupsCoordinator
 from .cleanup import (
     GoneDeviceRemover,
@@ -57,7 +57,7 @@ from .const import (
 )
 from .coordinator import EnvironmentCoordinator, HostCoordinator, UpdateCoordinator
 from .entity import environment_device, instance_device
-from .features import feature_state, scoped_permissions, unused_permissions
+from .features import FeatureState, feature_state, scoped_permissions, unused_permissions
 from .insights import HealthCoordinator
 from .live import EventListener
 from .maintenance import MaintenanceCoordinator
@@ -316,11 +316,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: McHarborConfigEntry) -> 
         data.approvals_feed = ApprovalsCoordinator(
             hass, client, entry, {e: i.name or e for e, i in data.environment_info.items()}
         )
+    elif feature_state("approvals", result.permissions, entry.options).state is (
+        FeatureState.OFF_BY_USER
+    ):
+        # Turned off by the user: forget the open requests, so that turning it on again
+        # starts fresh. A reload with the feature on keeps them.
+        await async_remove_feed_store(hass, entry)
     _create_feature_coordinators(hass, entry, data, result.permissions)
     data.approvals = ApprovalTracker(hass, entry, client, data)
     entry.runtime_data = data
 
     try:
+        if data.approvals_feed is not None:
+            await data.approvals_feed.async_load()  # before the first poll
         if data.alerts is not None:
             # Polling only runs while something listens; events and notifications must
             # not depend on the optional sensor being enabled. Dropped on shutdown.
@@ -466,4 +474,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: McHarborConfigEntry) ->
     _delete_issues(hass, entry)
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry, ISSUE_KEY_PERMISSION_UNUSED))
     await async_remove_approval_store(hass, entry)
+    await async_remove_feed_store(hass, entry)
     await async_remove_gone_store(hass, entry.entry_id)

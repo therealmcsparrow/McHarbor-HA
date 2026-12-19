@@ -24,6 +24,7 @@ from custom_components.mcharbor.api.models import (
     MaintenanceWindow,
 )
 from custom_components.mcharbor.const import CONF_FEATURES
+from custom_components.mcharbor.maintenance import MaintenanceCoordinator
 from tests._setup import NARROW, make_client, make_entry, result, setup
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -207,3 +208,49 @@ async def test_coordinators_shut_down_on_unload(hass):
     assert data.health["1"]._shutdown_requested
     assert data.backups["1"]._shutdown_requested
     assert data.maintenance._shutdown_requested
+
+
+def _two_env_maintenance(hass, denied: str):
+    client = _client()
+    first, other = (MaintenanceState.from_api(d) for d in _rows("maintenance.json"))
+    client.get_maintenance.return_value = [
+        replace(first, environment_id="1"),
+        replace(other, environment_id="2"),
+    ]
+    windows = [MaintenanceWindow.from_api(d) for d in _rows("maintenance_windows.json")]
+
+    async def get_windows(env_id):
+        if env_id == denied:
+            raise McHarborPermissionError()
+        return windows
+
+    client.get_maintenance_windows.side_effect = get_windows
+    return client, MaintenanceCoordinator(hass, client, ["1", "2"])
+
+
+async def test_maintenance_403_for_one_environment_stops_only_that_one(hass, freezer):
+    client, coordinator = _two_env_maintenance(hass, denied="1")
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success
+    assert not coordinator.stopped
+    assert coordinator.stopped_for("1")
+    assert not coordinator.stopped_for("2")
+    assert set(coordinator.data.states) == {"2"}
+    assert set(coordinator.data.windows) == {"2"}
+
+    client.get_maintenance_windows.reset_mock()
+    freezer.tick(timedelta(hours=1))
+    await coordinator.async_refresh()
+    assert [c.args[0] for c in client.get_maintenance_windows.await_args_list] == ["2"]
+    assert set(coordinator.data.states) == {"2"}
+
+
+async def test_maintenance_stops_when_every_environment_is_refused(hass, freezer):
+    client = _client()
+    client.get_maintenance_windows.side_effect = McHarborPermissionError()
+    coordinator = MaintenanceCoordinator(hass, client, ["1", "2"])
+    await coordinator.async_refresh()
+    assert coordinator.stopped
+    client.get_maintenance.reset_mock()
+    await coordinator.async_refresh()
+    client.get_maintenance.assert_not_called()

@@ -442,6 +442,42 @@ async def test_last_backup_without_a_successful_run_is_unknown(hass):
     assert state.attributes["status"] == "failure"
 
 
+async def test_last_backup_is_exact_when_mcharbor_gives_the_completion_time(hass):
+    runs = [
+        backup_run("c1", "r1", started="2026-12-17T02:00:00Z", completedAt="2026-12-17T02:05:00Z")
+    ]
+    await _setup_insights(hass, _insight_client(runs=runs))
+    state = hass.states.get("sensor.plex_last_backup")
+    assert dt_util.parse_datetime(state.state) == dt_util.parse_datetime("2026-12-17T02:05:00Z")
+    assert state.attributes["estimated"] is False
+
+
+async def test_last_backup_says_when_it_is_the_start_time(hass):
+    runs = [backup_run("c1", "r1", started="2026-12-17T02:00:00Z", completedAt=None)]
+    await _setup_insights(hass, _insight_client(runs=runs))
+    state = hass.states.get("sensor.plex_last_backup")
+    assert dt_util.parse_datetime(state.state) == dt_util.parse_datetime("2026-12-17T02:00:00Z")
+    assert state.attributes["estimated"] is True
+
+
+async def test_backups_poll_only_while_a_backup_entity_is_enabled(hass):
+    runs = [backup_run("c1", "r1")]
+    entry = await _setup_insights(hass, _insight_client(runs=runs))
+    backups = entry.runtime_data.backups["1"]
+    assert backups._listeners
+    registry = er.async_get(hass)
+    ids = ["sensor.plex_last_backup", "sensor.local_failed_backups"]
+
+    for entity_id in ids:
+        registry.async_update_entity(entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert not backups._listeners
+
+    registry.async_update_entity(ids[1], disabled_by=None)
+    await hass.async_block_till_done()
+    assert backups._listeners
+
+
 async def test_last_backup_appears_when_the_first_run_arrives(hass, freezer):
     client = _insight_client()
     entry = await _setup_insights(hass, client)

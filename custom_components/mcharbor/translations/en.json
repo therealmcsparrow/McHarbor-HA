@@ -251,7 +251,7 @@
       "message": "Someone else already decided that approval."
     },
     "decide_denied": {
-      "message": "McHarbor refused the decision. The API key, or the McHarbor user the phone maps to, may lack the permission to decide this request."
+      "message": "McHarbor refused the decision and did not say which permission is missing. Check that the McHarbor API key, or the McHarbor user mapped to your Home Assistant user (the one the phone maps to), has the approver permission to decide this request."
     },
     "identity_unmapped": {
       "message": "Your Home Assistant user has no phone that is mapped to a McHarbor user. Map it in the integration options."
@@ -347,7 +347,7 @@
         "data_description": {
           "update_interval_hours": "How often to check for image updates. Minimum 1 hour.",
           "remove_gone_hours": "A container or stack deleted in McHarbor keeps its device in Home Assistant. Remove that device once it has been gone this many hours. 0 never removes it; you can still delete it yourself from the device page.",
-          "assist": "Follow Home Assistant leaves it to Home Assistant, which exposes new switches to voice by default. Hide controls keeps switches, buttons and updates away from voice and AI. Hide everything keeps every McHarbor entity away. This only affects entities created after you change it; existing entities keep their exposure.",
+          "assist": "Follow Home Assistant leaves it to Home Assistant, which exposes new switches to voice by default. Hide controls keeps switches, buttons and updates away from voice and AI. Hide everything keeps every McHarbor entity away. Both hiding values also hide those entities from the Home Assistant UI and from auto-generated dashboards, not only from voice and AI. This only affects entities created after you change it; existing entities keep their exposure and visibility.",
           "notify_targets": "Phones that get alert and update notifications (notify.mobile_app_* services).",
           "approver_targets": "Phones that may approve or deny. Must be among the notify targets.",
           "unlock_approve": "Ask for the phone to be unlocked before Approve works.",

@@ -304,7 +304,7 @@ async def test_instance_entities_are_judged_without_environments(hass):
         "event", DOMAIN, f"{IID}_approvals", config_entry=entry, device_id=device.id
     )
     data = SimpleNamespace(
-        instance_id=IID, permissions=NARROW, environments={}, environment_info={}
+        instance_id=IID, permissions=NARROW, environments={}, environment_info={}, alerts=None
     )
     remove_disabled_feature_entities(entities, devices, entry, data)
     assert entities.async_get(kept.entity_id) is None
@@ -317,3 +317,46 @@ async def test_cleanup_leaves_gone_devices_to_the_gone_remover(hass):
     await setup(hass, entry, _two_stacks())
     assert _device(hass, entry, GONE_STACK) is not None
     assert _device(hass, entry, GONE_CONTAINER) is not None
+
+
+def _alert_entities(hass, entry):
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{IID}_1")}
+    )
+    sensor = entities.async_get_or_create(
+        "sensor", DOMAIN, f"{IID}_1_firing_alerts", config_entry=entry, device_id=device.id
+    )
+    event = entities.async_get_or_create(
+        "event", DOMAIN, f"{IID}_1_alerts", config_entry=entry, device_id=device.id
+    )
+    return entities, devices, sensor, event
+
+
+async def test_alert_entities_go_when_alerts_are_only_scoped(hass):
+    # alerts.view held only in environment 1 means no alerts coordinator (data.alerts is
+    # None); entities left from when the key held it globally must not linger.
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    entities, devices, sensor, event = _alert_entities(hass, entry)
+    perms = replace(NARROW, environments={"1": frozenset({"alerts.view"})})
+    data = SimpleNamespace(
+        instance_id=IID, permissions=perms, environments={"1": object()}, alerts=None
+    )
+    remove_disabled_feature_entities(entities, devices, entry, data)
+    assert entities.async_get(sensor.entity_id) is None
+    assert entities.async_get(event.entity_id) is None
+
+
+async def test_alert_entities_stay_while_the_alerts_coordinator_exists(hass):
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    entities, devices, sensor, event = _alert_entities(hass, entry)
+    perms = replace(NARROW, environments={"1": frozenset({"alerts.view"})})
+    data = SimpleNamespace(
+        instance_id=IID, permissions=perms, environments={"1": object()}, alerts=object()
+    )
+    remove_disabled_feature_entities(entities, devices, entry, data)
+    assert entities.async_get(sensor.entity_id) is not None
+    assert entities.async_get(event.entity_id) is not None

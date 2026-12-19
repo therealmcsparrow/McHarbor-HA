@@ -192,7 +192,7 @@ To avoid flooding Home Assistant, most container entities are disabled by defaul
 | Container | Update | Update | Disabled | `containers.manage` to install |
 | Container | Health | Sensor: `healthy`, `unhealthy`, `starting`, `none` | Enabled | view |
 | Container | Uptime | Sensor (percent over the last 7 days). Attributes: `outages`, `downtime_minutes`, `last_failure_at`, `observed_days`. | Enabled | view |
-| Container | Last backup | Sensor (time of the last successful backup). Attributes: `status` of the last run, `plan`, `size`, `error`. Only for containers with at least one backup run. | Enabled | `backups.view` |
+| Container | Last backup | Sensor (completion time of the last successful backup; if McHarbor sends none, its start time, and then `estimated` is true). Attributes: `status` of the last run, `plan`, `size`, `error`, `estimated`. Only for containers with at least one backup run. | Enabled | `backups.view` |
 | Environment | Failed backups | Sensor (failed runs in the last 24 hours) | Enabled | `backups.view` |
 | Environment | Maintenance | Binary sensor, on while the environment is in maintenance. Attributes: `reason`, `until`, `source`. | Enabled | view |
 | Environment | Maintenance | Calendar. See [Maintenance calendar](#maintenance-calendar). | Enabled | view |

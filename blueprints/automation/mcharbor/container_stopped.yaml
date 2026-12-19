@@ -7,7 +7,8 @@ blueprint:
     Pick the container's State sensor (it is off by default: enable it under the container's
     device) or its Running switch (it exists only when the key may control containers).
     The switch counts as stopped when it is off. The State sensor counts as stopped when it
-    reads exited or dead, not when the container is paused or restarting.
+    reads exited or dead, not when the container is paused or restarting. The list also
+    shows stack entities; those are skipped, because a stack is not a container.
 
 
     Starting the container again needs the "container_control" feature in the McHarbor
@@ -64,6 +65,9 @@ triggers:
     for: !input wait
 
 conditions:
+  - condition: template
+    alias: A container, not a stack
+    value_template: "{{ device_attr(trigger.entity_id, 'model') != 'Stack' }}"
   - condition: template
     alias: Stopped, not just unavailable
     value_template: >-
