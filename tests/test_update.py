@@ -216,6 +216,18 @@ async def test_install_on_gone_container_raises_without_api_call(hass):
     client.recreate_container.assert_not_awaited()
 
 
+async def test_install_on_a_stack_no_longer_managed_raises_without_api_call(hass):
+    entry, client = await _setup(hass)
+    coordinator = entry.runtime_data.environments["1"]
+    media = replace(coordinator.data.stacks["media"], type="compose")
+    coordinator.data = replace(coordinator.data, stacks={"media": media})
+    entity = hass.data["entity_components"]["update"].get_entity("update.media_update")
+    with pytest.raises(HomeAssistantError) as exc:
+        await entity.async_install(None, False)
+    assert exc.value.translation_key == "action_failed"
+    client.stack_action.assert_not_awaited()
+
+
 async def test_gone_container_is_skipped_in_check(hass):
     entry, client = await _setup(hass, enable_plex=True)
     client.get_containers.return_value = []

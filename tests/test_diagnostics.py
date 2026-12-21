@@ -211,9 +211,18 @@ def test_redact_strings_is_linear_on_hostile_input(text):
     import time
 
     assert len(text) >= 200_000
-    started = time.monotonic()
-    redact_strings(text)
-    assert time.monotonic() - started < 1.0
+    # The slowest input takes about 0.3 s alone and grows linearly, but a full suite on a
+    # busy machine slows it four times or more. A quadratic scan of 200,000 characters
+    # takes minutes, so 5 s still catches it. Best of three absorbs a single slow run.
+    limit = 5.0
+    timings = []
+    for _ in range(3):
+        started = time.monotonic()
+        redact_strings(text)
+        timings.append(time.monotonic() - started)
+        if timings[-1] < limit:
+            break
+    assert min(timings) < limit, timings
 
 
 async def test_diagnostics_shows_counts_and_flags_only(hass):

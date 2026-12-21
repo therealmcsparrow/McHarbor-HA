@@ -478,6 +478,31 @@ async def test_backups_poll_only_while_a_backup_entity_is_enabled(hass):
     assert backups._listeners
 
 
+async def test_new_last_backup_is_found_when_a_backup_entity_is_enabled_again(hass):
+    client = _insight_client(runs=[backup_run("c1", "r1")])
+    entry = await _setup_insights(hass, client)
+    registry = er.async_get(hass)
+    ids = ["sensor.plex_last_backup", "sensor.local_failed_backups"]
+    for entity_id in ids:
+        registry.async_update_entity(entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    calls = client.get_backup_runs.await_count
+
+    # A first run for another container, while nothing polls: not fetched.
+    client.get_backup_runs.return_value = [backup_run("c1", "r1"), backup_run("c2", "r2")]
+    await entry.runtime_data.environments["1"].async_refresh()
+    await hass.async_block_till_done()
+    assert client.get_backup_runs.await_count == calls
+
+    # Enabling one backup entity fetches the runs at once and finds the new one.
+    registry.async_update_entity(ids[1], disabled_by=None)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert client.get_backup_runs.await_count == calls + 1
+    assert registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{IID}_1_container_standalone_last_backup"
+    ) is not None
+
+
 async def test_last_backup_appears_when_the_first_run_arrives(hass, freezer):
     client = _insight_client()
     entry = await _setup_insights(hass, client)

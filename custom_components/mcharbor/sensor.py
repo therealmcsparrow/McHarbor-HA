@@ -177,6 +177,8 @@ def _track_backups(
     # This listener is what keeps the backups coordinator polling while no container has a
     # run yet, so it is held only while some backup entity of this environment is enabled.
     # An entity that is disabled does not listen; with all of them disabled nothing would.
+    # Then nothing is fetched, so a new container's Last backup is not found either; when
+    # one backup entity is enabled again the runs are fetched at once, and it is.
     registry = er.async_get(backups.hass)
     prefix = f"{data.instance_id}_{env_id}_"
     undo_backups: Callable[[], None] | None = None
@@ -204,6 +206,12 @@ def _track_backups(
         wanted = _backup_entity_enabled()
         if wanted and undo_backups is None:
             undo_backups = backups.async_add_listener(_add_new)
+            if _event is not None:  # resumed: catch up on the runs missed meanwhile
+                entry.async_create_background_task(
+                    backups.hass,
+                    backups.async_request_refresh(),
+                    f"{entry.entry_id}_{env_id}_backups_resume",
+                )
         elif not wanted and undo_backups is not None:
             undo_backups()
             undo_backups = None

@@ -38,12 +38,14 @@ class FeatureState(StrEnum):
 class FeatureResult:
     """A state plus the permissions behind it.
 
-    For MISSING, `missing` holds the read permissions that would unlock the feature. For ON,
-    it holds the write permissions the key lacks: the feature then works read-only.
+    For MISSING, `missing` holds the read permissions that would unlock the feature; with
+    `any_of`, holding one of them is enough. For ON, it holds the write permissions the key
+    lacks: the feature then works read-only.
     """
 
     state: FeatureState
     missing: frozenset[str] = _NONE
+    any_of: bool = False
 
     @property
     def on(self) -> bool:
@@ -190,7 +192,7 @@ def evaluate(feature: Feature, perms: Permissions, options: Mapping) -> FeatureR
     lacking_read = frozenset(p for p in feature.read if not _held(perms, p))
     if feature.read_any:
         if lacking_read == feature.read:
-            return FeatureResult(FeatureState.MISSING, lacking_read)
+            return FeatureResult(FeatureState.MISSING, lacking_read, any_of=len(lacking_read) > 1)
     elif lacking_read:
         return FeatureResult(FeatureState.MISSING, lacking_read)
     lacking_write = frozenset(p for p in feature.write if not _held(perms, p))

@@ -83,7 +83,15 @@ def test_follow_through_missing_without_either():
     result = feature_state("follow_through", _perms(CORE), {})
     assert result.state is FeatureState.MISSING
     assert result.missing == frozenset({"approvals.run", "account.self.manage"})
+    # Either one is enough, so the status says "one of", not both.
+    assert result.any_of
     assert not features.holds_follow_through(_perms(CORE))
+
+
+def test_missing_with_every_permission_needed_is_not_any_of():
+    result = feature_state("backups", _perms(CORE), {})
+    assert result.state is FeatureState.MISSING
+    assert not result.any_of
 
 
 def test_follow_through_with_both_uses_neither_unused():

@@ -437,6 +437,7 @@
         "on_read_only": "On, read-only: needs {permissions} to act",
         "waits_for_targets": "On, but waits for notify targets (set them in the next step)",
         "missing": "Unavailable: needs {permissions}",
+        "missing_any": "Unavailable: needs one of {permissions}",
         "needs_service_account": "Unavailable: needs a service-account key",
         "needs_newer_mcharbor": "Unavailable: needs a newer McHarbor"
       }

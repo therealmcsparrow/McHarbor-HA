@@ -606,6 +606,18 @@ async def test_features_status_english_from_strings(hass):
     assert "- Acknowledge alerts: Unavailable: needs alerts.acknowledge" in lines
 
 
+async def test_features_status_says_one_of_when_either_permission_is_enough(hass):
+    perms = replace(FULL, permissions=FULL.permissions - {"account.self.manage"})
+    with _server(perms):
+        entry = await _loaded(hass)
+        form = await _open_features(hass, entry)
+    lines = form["description_placeholders"]["status"].splitlines()
+    assert (
+        "- Follow-through on held actions: "
+        "Unavailable: needs one of account.self.manage, approvals.run"
+    ) in lines
+
+
 @pytest.mark.parametrize("identity", ["phone_map", "on_behalf"])
 async def test_phone_map_required_for_phone_map_and_on_behalf(hass, identity):
     capable = replace(FULL, features=frozenset({"approvals.on_behalf"}))

@@ -56,10 +56,12 @@ def test_features_step_has_a_label_for_every_feature_and_status(name):
         "on_read_only",
         "waits_for_targets",
         "missing",
+        "missing_any",
         "needs_service_account",
         "needs_newer_mcharbor",
     }
     assert "{permissions}" in status["missing"]
+    assert "{permissions}" in status["missing_any"]
     assert "{permissions}" in status["on_read_only"]
     assert strings["options"]["error"]["duplicate_phone_map"]
     assert strings["options"]["error"]["unknown_phone"]
