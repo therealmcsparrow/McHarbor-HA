@@ -13,9 +13,10 @@ resolved when the record is added from its parent, so a lookup is one or two dic
 reads and does not walk a chain. Nothing is walked, and so a chain whose early records are
 gone is still known from its later ones.
 
-An automation started by a sentence (a conversation trigger) runs with no context, so the
-speaker is not known. It is recorded with the origin `SENTENCE_ORIGIN`, which is not a user
-and is never an administrator.
+An automation started by a sentence (a conversation trigger) runs with no context. Its
+origin is the user who said it, read from the run's trigger variables; when there is none
+(a voice satellite), it is `SENTENCE_ORIGIN`, which is not a user and is never an
+administrator.
 
 Bounds: `MAX_AGE` since a record was last seen, and `MAX_CONTEXTS` records. When the size
 bound is hit, records nothing descends from (plain calls) go first, then the oldest chain
@@ -82,7 +83,7 @@ class OriginTracker:
         self._max_age = max_age
         self._plain: OrderedDict[str, _Record] = OrderedDict()
         self._chain: OrderedDict[str, _Record] = OrderedDict()
-        # origin -> when the last chain of it that was dropped by size would have expired
+        # origin -> when the last record of it that was dropped by size would have expired
         self._lost: dict[str, float] = {}
         self._warned = False
 
@@ -119,10 +120,11 @@ class OriginTracker:
         if end > now:
             self._lost[origin] = max(self._lost.get(origin, 0.0), end)
 
-    def note(self, context: Context, *, sentence: bool = False) -> None:
+    def note(self, context: Context, *, sentence: bool | str | None = None) -> None:
         """Remember a context that has a user, or descends from one we remember.
 
-        `sentence` marks the context of an automation that a sentence started. This runs
+        `sentence` marks the context of an automation that a sentence started: the id of
+        the user who said it, or True (or `assist`) when the speaker is unknown. This runs
         for every event in Home Assistant, so the common case (no user, nothing known)
         returns after a few dictionary reads.
         """
@@ -146,7 +148,7 @@ class OriginTracker:
             (known[0] if known else None)
             or context.user_id
             or (parent[0] if parent else None)
-            or (SENTENCE_ORIGIN if sentence else None)
+            or (sentence if isinstance(sentence, str) else SENTENCE_ORIGIN if sentence else None)
         )
         if origin is None:
             return
@@ -171,7 +173,7 @@ class OriginTracker:
         """The user a call with no user descends from, or None if it cannot be traced.
 
         Looks at the context itself, then its parent. None means unknown, which is not
-        proof that no user started it: the trigger may be a clock or a sensor, or the chain
+        proof that no user started it: the trigger may be a clock or a sensor, or its records
         may be older than the map remembers or have been dropped (see `lost_origins`).
         """
         if context.user_id is not None:
@@ -181,7 +183,7 @@ class OriginTracker:
         return record[0] if record is not None else None
 
     def lost_origins(self) -> set[str]:
-        """Origins of chains dropped by size that would not have expired yet."""
+        """Origins of records dropped by size that would not have expired yet."""
         self._expire(self._clock())
         return set(self._lost)
 
@@ -201,11 +203,15 @@ class _Running:
 _RUNNING: HassKey[_Running] = HassKey(f"{DOMAIN}_origin")
 
 
-def _started_by_sentence() -> bool:
-    """True inside the run of an automation that a conversation (sentence) trigger started.
+def _sentence_origin() -> str | None:
+    """The origin of the automation run a conversation (sentence) trigger started, or None.
 
-    That trigger passes no context and puts `trigger.platform == "conversation"` into the
-    run's variables, which Home Assistant keeps in a context variable while it runs.
+    That trigger passes no context. It puts `trigger.platform == "conversation"` into the
+    run's variables, which Home Assistant keeps in a context variable while it runs, with
+    the conversation's context under `trigger.user_input.context`. Its `user_id` is the
+    user who typed or spoke the sentence, set by Home Assistant from the logged-in user
+    (the Assist dialog, the companion app). A voice satellite has no user: then the origin
+    is `assist`, which the gate refuses because the speaker is not known.
 
     Fallback when `variables_cv` cannot be imported (Home Assistant moved it): a sentence
     run cannot be told from other runs, so every automation run with no parent context
@@ -215,10 +221,15 @@ def _started_by_sentence() -> bool:
     user and no parent.
     """
     if variables_cv is None:
-        return True
+        return SENTENCE_ORIGIN
     variables = variables_cv.get()
     trigger = variables.get("trigger") if variables else None
-    return isinstance(trigger, Mapping) and trigger.get("platform") == "conversation"
+    if not isinstance(trigger, Mapping) or trigger.get("platform") != "conversation":
+        return None
+    user_input = trigger.get("user_input")
+    context = user_input.get("context") if isinstance(user_input, Mapping) else None
+    speaker = context.get("user_id") if isinstance(context, Mapping) else None
+    return speaker if isinstance(speaker, str) and speaker else SENTENCE_ORIGIN
 
 
 @callback
@@ -239,10 +250,11 @@ def async_track_origins(hass: HomeAssistant) -> None:
     def on_event(event: Event) -> None:
         context = event.context
         sentence = (
-            event.event_type == EVENT_AUTOMATION_TRIGGERED
+            _sentence_origin()
+            if event.event_type == EVENT_AUTOMATION_TRIGGERED
             and context.user_id is None
             and context.parent_id is None
-            and _started_by_sentence()
+            else None
         )
         running.tracker.note(context, sentence=sentence)
 
@@ -264,13 +276,13 @@ def origin_user_id(hass: HomeAssistant, context: Context) -> str | None:
 
 
 def lost_origins(hass: HomeAssistant) -> set[str]:
-    """Origins of chains that were dropped by size and would not have expired yet."""
+    """Origins of records that were dropped by size and would not have expired yet."""
     running = hass.data.get(_RUNNING)
     return running.tracker.lost_origins() if running is not None else set()
 
 
 def warn_lost_origin(hass: HomeAssistant, origin: str) -> None:
-    """Log, once per period, that an untraced call was refused because a chain was lost."""
+    """Log, once per period, that an untraced call was refused because a record was lost."""
     running = hass.data.get(_RUNNING)
     if running is not None and running.tracker.take_warning():
         _LOGGER.warning(

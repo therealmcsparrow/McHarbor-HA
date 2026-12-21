@@ -229,13 +229,18 @@ async def _check_caller(
       context records of `origin.py`, to a user: that user, so a non-admin cannot run an
       administrator's automation by triggering it (also with an event, as the phone app's
       webhook can fire any event with the phone user's context);
-    - a call from an automation that a sentence (a conversation trigger) started: refused,
-      because the speaker is not known to be an administrator;
-    - a call without a user whose chain cannot be traced: allowed, as for any HA action,
-      unless a chain of a non-administrator was dropped from the memory by size and would
-      not have expired yet; then it is refused, as it may be that chain. This is the line
-      because unknown is not proof of a non-admin: a time or state trigger has no user at
-      all, and refusing those would end every automation that approves.
+    - a call from an automation that a sentence (a conversation trigger) started: the user
+      who typed or said it (the Assist dialog, the companion app); refused when there is
+      none (a voice satellite), because the speaker is not known. If Home Assistant no longer
+      offers the hook that tells a sentence run apart (`variables_cv`, see `origin.py`),
+      every automation run with no parent context counts as a sentence and is refused,
+      time and state triggers included;
+    - a call without a user that cannot be traced: allowed, as for any HA action, unless a
+      record of a non-administrator was dropped from the memory by size and would not have
+      expired yet; then it is refused, as it may descend from that record. Any dropped
+      record counts, not only one that something descends from. This is the line because
+      unknown is not proof of a non-admin: a time or state trigger has no user at all, and
+      refusing those would end every automation that approves.
 
     `audit.origin_user_id` is set when the call was traced to a user.
     """

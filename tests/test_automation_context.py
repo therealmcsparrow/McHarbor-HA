@@ -307,13 +307,25 @@ async def test_dropping_an_admins_chain_by_size_does_not_refuse(hass, hass_admin
     client.decide_approval.assert_awaited_once()
 
 
-async def _say(hass, entity_id):
+async def _say(hass, entity_id, speaker=None):
     """Run an automation the way `conversation/trigger.py` does when a sentence matches.
 
     The test image has no `hassil`, so the conversation component cannot load. What the
     component does is `hass.async_run_hass_job(job, {"trigger": {...}})` with no context,
-    which reaches the automation as `async_trigger(run_variables, context=None)`.
+    which reaches the automation as `async_trigger(run_variables, context=None)`. The
+    trigger holds `user_input.as_dict()`, whose context names the speaker (None from a
+    voice satellite).
     """
+    user_input = {
+        "text": "approve the thing",
+        "context": Context(user_id=speaker.id if speaker else None).as_dict(),
+        "conversation_id": None,
+        "device_id": None,
+        "satellite_id": None,
+        "language": "en",
+        "agent_id": "conversation.home_assistant",
+        "extra_system_prompt": None,
+    }
     entity = hass.data["automation"].get_entity(entity_id)
     await entity.async_trigger(
         {
@@ -324,15 +336,44 @@ async def _say(hass, entity_id):
                 "platform": "conversation",
                 "sentence": "approve the thing",
                 "slots": {},
-                "user_input": {},
+                "user_input": user_input,
             }
         }
     )
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+async def test_a_sentence_from_an_admin_runs(hass, hass_admin_user):
+    """The sentence trigger's variables name the logged-in user who said it."""
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _build(hass)
+    events = async_capture_events(hass, EVENT_ACTION)
+    await _say(hass, "automation.approver", hass_admin_user)
+    client.decide_approval.assert_awaited_once()
+    assert [e.data["origin_user_id"] for e in events] == [hass_admin_user.id]
+
+
+async def test_a_sentence_from_a_non_admin_is_refused(hass):
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _build(hass)
+    bob = await _non_admin(hass)
+    events = async_capture_events(hass, EVENT_ACTION)
+    await _say(hass, "automation.approver", bob)
+    _untouched(client)
+    assert [e.data["result"] for e in events] == ["denied"]
+
+
+async def test_an_automation_started_by_an_admins_sentence_automation_runs(
+    hass, hass_admin_user
+):
+    entry, client = await _setup(hass, approvals=[approval()])
+    await _two_automations(hass)
+    await _say(hass, "automation.a", hass_admin_user)
+    client.decide_approval.assert_awaited_once()
+
+
 async def test_a_sentence_trigger_is_refused(hass):
-    """A conversation trigger runs the automation with no context; the speaker is unknown."""
+    """From a voice satellite the sentence has no user; the speaker is unknown."""
     entry, client = await _setup(hass, approvals=[approval()])
     await _build(hass)
     events = async_capture_events(hass, EVENT_ACTION)

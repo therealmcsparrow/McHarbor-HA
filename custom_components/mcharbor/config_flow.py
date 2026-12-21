@@ -481,10 +481,12 @@ def _phone_map_lines(hass: HomeAssistant, saved: Mapping[str, Any]) -> list[str]
     return [f"{targets[key]}={user}" for key, user in saved.items() if key in targets]
 
 
-def _status_state(state: FeatureState, missing: frozenset[str], *, on: bool) -> str:
+def _status_state(
+    state: FeatureState, missing: frozenset[str], *, on: bool, any_of: bool = False
+) -> str:
     """The `feature_status` option that names this state."""
     if state is FeatureState.MISSING:
-        return "missing"
+        return "missing_any" if any_of else "missing"
     if state is FeatureState.NEEDS_SERVICE_ACCOUNT:
         return "needs_service_account"
     if state is FeatureState.NEEDS_NEWER_MCHARBOR:
@@ -499,9 +501,14 @@ def _status_state(state: FeatureState, missing: frozenset[str], *, on: bool) -> 
 
 
 def _status_text(
-    words: Mapping[str, str], state: FeatureState, missing: frozenset[str], *, on: bool
+    words: Mapping[str, str],
+    state: FeatureState,
+    missing: frozenset[str],
+    *,
+    on: bool,
+    any_of: bool = False,
 ) -> str:
-    name = _status_state(state, missing, on=on)
+    name = _status_state(state, missing, on=on, any_of=any_of)
     template = words.get(_STATUS_KEY.format(state=name), name)
     try:
         return template.format(permissions=", ".join(sorted(missing)))
@@ -674,11 +681,15 @@ class McHarborOptionsFlow(OptionsFlowWithReload):
         for feature, available, on in rows:
             current = feature_state(feature.key, perms, options)
             if available.state in _UNAVAILABLE:
-                text = _status_text(words, available.state, available.missing, on=False)
+                text = _status_text(
+                    words, available.state, available.missing, on=False, any_of=available.any_of
+                )
             elif current.state is FeatureState.OFF_BY_USER or not on:
                 text = _status_text(words, FeatureState.OFF_BY_USER, frozenset(), on=False)
             else:
-                text = _status_text(words, current.state, current.missing, on=True)
+                text = _status_text(
+                    words, current.state, current.missing, on=True, any_of=current.any_of
+                )
             name = words.get(_NAME_KEY.format(key=feature.key), feature.key)
             lines.append(f"- {name}: {text}")
             if feature.toggle and available.state not in _UNAVAILABLE:
